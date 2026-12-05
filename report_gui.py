@@ -1,36 +1,45 @@
-"""Desktop file-selection menu for the Swiggy annexure reports.
+"""Explorer-style file picker for the Swiggy annexure reports.
 
-Run it by double-clicking `build_reports.py` (or this file), or with
-`python build_reports.py`.  No browser, no terminal questions: a normal
-window lists the annexures, you tick the ones you want and press
-Generate.
+Double-click `build_reports.py` (or `run_reports.pyw`) and a normal desktop
+window opens with a folder tree on the left and the files of the selected
+folder on the right — exactly like picking files in Windows Explorer:
 
-Tkinter ships with the standard Python installers on Windows and macOS,
-so there is nothing extra to install.  If it is missing (some Linux
-distributions split it into python3-tk), the tool falls back to the
-terminal menu and to `--ui`.
+  * walk to any folder (drives, home, the project folder), type a path, or
+    go up a level; double-click a folder to open it;
+  * select one or several workbooks (Ctrl/Shift-click) and press
+    "Add selected" (or just double-click a file);
+  * the chosen files collect in the "Selected annexures" list, which shows
+    the outlet, payout period, orders and net payout for each one, so the
+    right weeks are easy to spot before you build anything;
+  * duplicates (the same annexure kept in two folders) are marked and read
+    once, so totals are never counted twice;
+  * choose the GST rate and output folder, press Generate reports.
+
+Tkinter ships with the standard Python installers on Windows and macOS, so
+there is nothing extra to install.  If it is missing (some Linux systems
+split it into python3-tk) the tool falls back to the terminal menu; `--ui`
+still serves the browser version.
 """
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
+from datetime import datetime
 
 import build_reports as core
 
 APP_TITLE = "Swiggy payout reports"
-CHECKED = "\u2611"      # ballot box with check
-UNCHECKED = "\u2610"    # empty ballot box
+EXCEL_SUFFIXES = (".xlsx", ".xlsm", ".xls")
+FOLDER_ICON = "\U0001F4C1"      # open file folder
+IGNORED_DIRS = {"__pycache__", "node_modules", ".venv", "venv", "env",
+                "System Volume Information", "$RECYCLE.BIN", "site-packages"}
 
 
 # --------------------------------------------------------------------------
-# Pure helpers (also used by the tests)
+# Small pure helpers (also used by the tests)
 # --------------------------------------------------------------------------
-def collect_rows(paths):
-    """Describe the files for display: one dict per annexure, as read."""
-    return core.describe_files(paths)
-
-
 def money(value):
     try:
         return "\u20b9{:,.2f}".format(float(value))
@@ -38,23 +47,63 @@ def money(value):
         return ""
 
 
+def human_size(size):
+    try:
+        size = float(size)
+    except (TypeError, ValueError):
+        return ""
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return "{:,.0f} {}".format(size, unit) if unit == "B" else "{:,.1f} {}".format(size, unit)
+        size /= 1024.0
+    return ""
+
+
+def quick_meta(name):
+    """Outlet id and cycle date read from 'invoice_Annexure_<id>_<ddmmyyyy>_…'.
+
+    Cheap enough to run for every file in a folder (no workbook is opened);
+    the authoritative period, orders and payout arrive when the file is
+    added to the selection.
+    """
+    match = re.match(r"invoice[_\-\s]*annexure[_\-\s]*(\d{6,})[_\-\s]*(\d{8})", name, re.I)
+    if not match:
+        return "", ""
+    outlet, stamp = match.group(1), match.group(2)
+    try:
+        when = datetime.strptime(stamp, "%d%m%Y")
+        return outlet, when.strftime("%d %b %Y")
+    except ValueError:
+        return outlet, ""
+
+
+def is_folder_name(name):
+    return not name.startswith(".") and name not in IGNORED_DIRS
+
+
+def describe(paths):
+    """Read the Summary sheet of each file (slow - call it on a worker)."""
+    return core.describe_files(list(paths))
+
+
 def selectable(row):
-    """Files that can be ticked (readable and not a duplicate)."""
     return bool(row.get("ok")) and not row.get("dup_of")
 
 
-def summarise(rows, checked):
-    """Orders and payout for the ticked rows, counting duplicates once."""
+def duplicate_signature(row):
+    return (row.get("gstin"), str(row.get("period") or "").strip().lower(),
+            str(row.get("orders")), round(float(row.get("payout") or 0), 2))
+
+
+def summarise(rows, paths):
+    """Orders and payout for the given paths, counting a duplicate once."""
     orders = 0.0
     payout = 0.0
     seen = set()
     for row in rows:
-        path = row["path"]
-        if path not in checked or not row.get("ok"):
+        if row["path"] not in paths or not row.get("ok"):
             continue
-        if row.get("dup_of"):
-            continue
-        key = (row.get("gstin"), str(row.get("period")), str(row.get("orders")), row.get("payout"))
+        key = duplicate_signature(row)
         if key in seen:
             continue
         seen.add(key)
@@ -77,11 +126,36 @@ def open_path(path):
         return False
 
 
+def _roots():
+    """Starting points for the folder tree."""
+    roots = []
+    if os.name == "nt":
+        try:
+            drives = list(os.listdrives())          # Python 3.12+
+        except AttributeError:
+            import string
+            drives = [letter + ":\\" for letter in string.ascii_uppercase
+                      if os.path.exists(letter + ":\\")]
+        roots.extend((drive, drive) for drive in drives)
+    else:
+        roots.append(("/", "/"))
+        home = os.path.expanduser("~")
+        if home not in ("/", ""):
+            roots.append(("Home", home))
+    roots.append(("Project folder", core.BASE_DIR))
+    seen, unique = set(), []
+    for label, path in roots:
+        if path not in seen:
+            seen.add(path)
+            unique.append((label, path))
+    return unique
+
+
 # --------------------------------------------------------------------------
 # The window
 # --------------------------------------------------------------------------
 def run(folder=None, outdir=None, gst_rate=None):
-    """Open the window.  Returns False when there is no display / no tkinter."""
+    """Open the picker.  Returns False when there is no display / no tkinter."""
     try:
         import tkinter as tk
         from tkinter import filedialog, messagebox, ttk
@@ -91,7 +165,7 @@ def run(folder=None, outdir=None, gst_rate=None):
 
     try:
         root = tk.Tk()
-    except Exception:  # noqa: BLE001 - no display, e.g. a headless server
+    except Exception:  # noqa: BLE001 - e.g. a headless server, no DISPLAY
         return False
 
     folder = os.path.abspath(folder or core.BASE_DIR)
@@ -104,24 +178,24 @@ def run(folder=None, outdir=None, gst_rate=None):
         pass
 
     try:
-        family = tkfont.nametofont("TkDefaultFont").actual("family")
         base = tkfont.nametofont("TkDefaultFont")
         base.configure(size=10)
+        family = base.actual("family")
         bold = tkfont.Font(family=family, size=10, weight="bold")
         small = tkfont.Font(family=family, size=9)
-        title_font = tkfont.Font(family=family, size=15, weight="bold")
+        title_font = tkfont.Font(family=family, size=14, weight="bold")
     except Exception:  # noqa: BLE001
         bold = small = title_font = None
 
     root.title(APP_TITLE)
-    root.minsize(880, 620)
-    try:  # open in the middle of the screen
-        width, height = 1040, 760
+    root.minsize(940, 640)
+    try:
+        width, height = 1160, 820
         x = max(0, (root.winfo_screenwidth() - width) // 2)
         y = max(0, (root.winfo_screenheight() - height) // 3)
         root.geometry("{}x{}+{}+{}".format(width, height, x, y))
     except Exception:  # noqa: BLE001
-        root.geometry("1040x760")
+        root.geometry("1160x820")
 
     app = App(root, folder, display_outdir, gst_rate, ttk, tk, filedialog, messagebox,
               bold=bold, small=small, title_font=title_font)
@@ -131,16 +205,12 @@ def run(folder=None, outdir=None, gst_rate=None):
 
 
 class App:
-    """The window: a file list on the left, options and log on the right."""
+    """Folder tree + file list + a basket of chosen annexures."""
 
     def __init__(self, root, folder, outdir, gst_rate, ttk, tk, filedialog,
                  messagebox, bold=None, small=None, title_font=None):
         self.root = root
-        self.folder = folder
-        self.extra_paths = []
-        self.rows = []
-        self.checked = set()
-        self.last_outdir = ""
+        self.folder = os.path.abspath(folder)
         self.ttk = ttk
         self.tk = tk
         self.filedialog = filedialog
@@ -149,8 +219,19 @@ class App:
         self.small = small
         self.title_font = title_font
 
-        self.status = tk.StringVar(value="Looking for annexures…")
-        self.count = tk.StringVar(value="")
+        self.added = {}                 # path -> {"row": described row or None, "dup": bool}
+        self.info_cache = {}            # path -> described row
+        self.reading = 0
+        self.pending = set()
+        self.busy = False
+        self.revealing = False
+        self.loaded_once = False
+        self.last_outdir = ""
+        self.events = queue.Queue()
+
+        self.path_var = tk.StringVar(value=self.folder)
+        self.status_var = tk.StringVar(value="")
+        self.count_var = tk.StringVar(value="Nothing selected")
         self.outdir_var = tk.StringVar(value=outdir)
         initial_rate = "auto"
         if gst_rate not in (None, "", "auto"):
@@ -160,9 +241,7 @@ class App:
                 initial_rate = "auto"
         self.rate_var = tk.StringVar(value=initial_rate)
         self.csv_var = tk.BooleanVar(value=True)
-        self.busy = False
-        self.loaded_once = False
-        self.events = queue.Queue()
+        self.filter_var = tk.StringVar(value="Excel workbooks")
 
         self._build()
 
@@ -171,394 +250,493 @@ class App:
         ttk, tk = self.ttk, self.tk
         try:
             style = ttk.Style()
-            style.configure("Treeview", rowheight=26)
-            style.configure("Accent.TButton", padding=(10, 6))
+            style.configure("Treeview", rowheight=24)
+            style.configure("Accent.TButton", padding=(12, 6))
         except Exception:  # noqa: BLE001 - styling must never break the window
             pass
-        outer = ttk.Frame(self.root, padding=(18, 16, 18, 14))
+
+        outer = ttk.Frame(self.root, padding=(14, 12, 14, 10))
         outer.pack(fill="both", expand=True)
 
         head = ttk.Frame(outer)
-        head.pack(fill="x", pady=(0, 14))
-        ttk.Label(head, text="Swiggy payout reports", font=self.title_font).pack(anchor="w")
-        ttk.Label(
-            head,
-            text="Tick the annexures to include, then press Generate.  "
-                 "One folder per outlet is written to the output folder.",
-            foreground="#555555").pack(anchor="w", pady=(3, 0))
+        head.pack(fill="x", pady=(0, 10))
+        headline = ttk.Label(head, text="Swiggy payout reports")
+        if self.title_font:
+            headline.configure(font=self.title_font)
+        headline.pack(anchor="w")
+        ttk.Label(head, text="Choose the weekly annexures from any folder, then build the reports.",
+                  foreground="#555555").pack(anchor="w", pady=(2, 0))
 
-        body = ttk.Frame(outer)
-        body.pack(fill="both", expand=True)
+        # ---- toolbar: up / home / path / filter --------------------------
+        toolbar = ttk.Frame(outer)
+        toolbar.pack(fill="x", pady=(0, 8))
+        ttk.Button(toolbar, text="\u2191 Up", width=7, command=self.go_up).pack(side="left")
+        ttk.Button(toolbar, text="\U0001F3E0 Project", width=11,
+                   command=lambda: self.navigate(core.BASE_DIR)).pack(side="left", padx=(6, 0))
+        self.path_entry = ttk.Entry(toolbar, textvariable=self.path_var)
+        self.path_entry.pack(side="left", fill="x", expand=True, padx=(10, 6))
+        self.path_entry.bind("<Return>", self._on_path_enter)
+        ttk.Button(toolbar, text="Go", width=5,
+                   command=lambda: self.navigate(self.path_var.get())).pack(side="left")
+        self.type_box = ttk.Combobox(toolbar, textvariable=self.filter_var, state="readonly",
+                                     width=17, values=("Excel workbooks", "All files"))
+        self.type_box.pack(side="left", padx=(8, 0))
+        self.type_box.bind("<<ComboboxSelected>>", lambda e: self.list_files())
 
-        # ---- left: the file list -----------------------------------------
-        left = ttk.Frame(body)
-        left.pack(side="left", fill="both", expand=True)
+        # ---- explorer: folders | files -----------------------------------
+        paned = ttk.Panedwindow(outer, orient="horizontal")
+        paned.pack(fill="both", expand=True)
 
-        bar = ttk.Frame(left)
-        bar.pack(fill="x", pady=(0, 8))
-        ttk.Button(bar, text="Select all", command=lambda: self._check_all(True)).pack(side="left")
-        ttk.Button(bar, text="Clear", command=lambda: self._check_all(False)).pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="Add files\u2026", command=self._add_files).pack(side="left", padx=(18, 0))
-        ttk.Button(bar, text="Add folder\u2026", command=self._add_folder).pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="Refresh", command=self.scan).pack(side="left", padx=(6, 0))
-
+        left = ttk.Frame(paned)
+        ttk.Label(left, text="Folders").pack(anchor="w", pady=(0, 4))
         tree_wrap = ttk.Frame(left)
         tree_wrap.pack(fill="both", expand=True)
+        self.folders = ttk.Treeview(tree_wrap, show="tree", selectmode="browse", height=12)
+        self.folders.column("#0", width=250, minwidth=160)
+        folder_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.folders.yview)
+        self.folders.configure(yscrollcommand=folder_scroll.set)
+        self.folders.pack(side="left", fill="both", expand=True)
+        folder_scroll.pack(side="right", fill="y")
+        self.folders.bind("<<TreeviewOpen>>", self._on_folder_open)
+        self.folders.bind("<<TreeviewSelect>>", self._on_folder_select)
+        paned.add(left, weight=1)
 
-        self.tree = ttk.Treeview(
-            tree_wrap, columns=("check", "period", "orders", "payout"),
-            show="tree headings", selectmode="browse", height=16)
-        self.tree.heading("#0", text="Annexure / outlet", anchor="w")
-        self.tree.heading("check", text="")
-        self.tree.heading("period", text="Payout period", anchor="w")
-        self.tree.heading("orders", text="Orders", anchor="e")
-        self.tree.heading("payout", text="Net payout", anchor="e")
-        self.tree.column("#0", width=420, minwidth=260, stretch=True)
-        self.tree.column("check", width=34, minwidth=34, stretch=False, anchor="center")
-        self.tree.column("period", width=170, minwidth=120, stretch=False, anchor="w")
-        self.tree.column("orders", width=64, minwidth=54, stretch=False, anchor="e")
-        self.tree.column("payout", width=110, minwidth=90, stretch=False, anchor="e")
-        if self.small:
-            self.tree.tag_configure("group", font=self.bold)
-            self.tree.tag_configure("bad", foreground="#9a9a9a")
-            self.tree.tag_configure("dupe", foreground="#8a6d1f")
+        right = ttk.Frame(paned)
+        ttk.Label(right, text="Files").pack(anchor="w", pady=(0, 4))
+        file_wrap = ttk.Frame(right)
+        file_wrap.pack(fill="both", expand=True)
+        self.files = ttk.Treeview(
+            file_wrap, show="headings", selectmode="extended",
+            columns=("name", "modified", "size", "outlet", "period"))
+        for column, label, width, anchor in (
+                ("name", "Name", 330, "w"),
+                ("modified", "Modified", 120, "w"),
+                ("size", "Size", 80, "e"),
+                ("outlet", "Outlet ID", 80, "center"),
+                ("period", "Cycle (from file name)", 140, "w")):
+            self.files.heading(column, text=label, anchor=anchor)
+            self.files.column(column, width=width, minwidth=60,
+                              anchor=anchor, stretch=(column == "name"))
+        self.files.tag_configure("dir", foreground="#1f4e8c")
+        file_scroll = ttk.Scrollbar(file_wrap, orient="vertical", command=self.files.yview)
+        self.files.configure(yscrollcommand=file_scroll.set)
+        self.files.pack(side="left", fill="both", expand=True)
+        file_scroll.pack(side="right", fill="y")
+        self.files.bind("<Double-1>", self._on_file_double)
+        self.files.bind("<Return>", lambda e: self.add_selected())
+        self.files.bind("<Control-a>", self._select_all_files)
+        paned.add(right, weight=3)
 
-        scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        # ---- add to the basket -------------------------------------------
+        addbar = ttk.Frame(outer)
+        addbar.pack(fill="x", pady=(8, 6))
+        self.add_btn = ttk.Button(addbar, text="Add selected files  \u2192",
+                                  command=self.add_selected, style="Accent.TButton")
+        self.add_btn.pack(side="left")
+        ttk.Label(addbar, text="select one or more files (Ctrl/Shift-click), or double-click a file",
+                  foreground="#666666").pack(side="left", padx=(10, 0))
 
-        self.tree.bind("<Button-1>", self._on_click)
-        self.tree.bind("<space>", self._on_space)
-        self.tree.bind("<Double-1>", self._on_double)
+        # ---- the basket ---------------------------------------------------
+        basket = ttk.LabelFrame(outer, text="Selected annexures", padding=(10, 8))
+        basket.pack(fill="x")
+        basket_wrap = ttk.Frame(basket)
+        basket_wrap.pack(fill="x")
+        self.chosen = ttk.Treeview(
+            basket_wrap, show="headings", selectmode="extended", height=5,
+            columns=("name", "outlet", "period", "orders", "payout", "note"))
+        for column, label, width, anchor in (
+                ("name", "File", 330, "w"),
+                ("outlet", "Outlet", 130, "w"),
+                ("period", "Payout period", 170, "w"),
+                ("orders", "Orders", 70, "e"),
+                ("payout", "Net payout", 110, "e"),
+                ("note", "Note", 210, "w")):
+            self.chosen.heading(column, text=label, anchor=anchor)
+            self.chosen.column(column, width=width, minwidth=50, anchor=anchor,
+                               stretch=(column == "name"))
+        self.chosen.tag_configure("dup", foreground="#8a6d1f")
+        chosen_scroll = ttk.Scrollbar(basket_wrap, orient="vertical", command=self.chosen.yview)
+        self.chosen.configure(yscrollcommand=chosen_scroll.set)
+        self.chosen.pack(side="left", fill="x", expand=True)
+        chosen_scroll.pack(side="right", fill="y")
+        self.chosen.bind("<Delete>", lambda e: self.remove_selected())
 
-        self.count_label = ttk.Label(left, textvariable=self.count, foreground="#555555")
-        self.count_label.pack(anchor="w", pady=(8, 0))
+        basket_bar = ttk.Frame(basket)
+        basket_bar.pack(fill="x", pady=(6, 0))
+        ttk.Button(basket_bar, text="Remove", command=self.remove_selected).pack(side="left")
+        ttk.Button(basket_bar, text="Clear all", command=self.clear_selected).pack(side="left", padx=(6, 0))
+        ttk.Label(basket_bar, textvariable=self.count_var,
+                  foreground="#444444").pack(side="left", padx=(14, 0))
 
-        # ---- right: options ----------------------------------------------
-        right = ttk.Frame(body, width=300)
-        right.pack(side="right", fill="y", padx=(18, 0))
-        right.pack_propagate(False)
-
-        box = ttk.LabelFrame(right, text="Options", padding=12)
-        box.pack(fill="x")
-
-        ttk.Label(box, text="GST rate").pack(anchor="w")
-        self.rate_box = ttk.Combobox(
-            box, textvariable=self.rate_var, state="readonly",
-            values=("auto", "5", "18"), width=26)
-        self.rate_box.pack(fill="x", pady=(3, 12))
-
-        ttk.Label(box, text="Output folder").pack(anchor="w")
-        row = ttk.Frame(box)
-        row.pack(fill="x", pady=(3, 12))
-        ttk.Entry(row, textvariable=self.outdir_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="\u2026", width=3, command=self._choose_outdir).pack(side="left", padx=(4, 0))
-
-        ttk.Checkbutton(box, text="Also write the order-level CSV",
-                        variable=self.csv_var).pack(anchor="w", pady=(0, 12))
-
-        self.generate_btn = ttk.Button(box, text="Generate reports",
+        # ---- options ------------------------------------------------------
+        options = ttk.Frame(outer)
+        options.pack(fill="x", pady=(10, 0))
+        ttk.Label(options, text="GST rate").pack(side="left")
+        self.rate_box = ttk.Combobox(options, textvariable=self.rate_var, state="readonly",
+                                     width=6, values=("auto", "5", "18"))
+        self.rate_box.pack(side="left", padx=(6, 16))
+        ttk.Label(options, text="Output folder").pack(side="left")
+        ttk.Entry(options, textvariable=self.outdir_var, width=30).pack(side="left", padx=(6, 4))
+        ttk.Button(options, text="\u2026", width=3,
+                   command=self._choose_outdir).pack(side="left", padx=(0, 16))
+        ttk.Checkbutton(options, text="CSV", variable=self.csv_var).pack(side="left", padx=(0, 16))
+        self.generate_btn = ttk.Button(options, text="Generate reports",
                                        command=self.generate, style="Accent.TButton")
-        self.generate_btn.pack(fill="x", ipady=4)
-        self.progress = ttk.Progressbar(box, mode="indeterminate")
-        self.progress.pack(fill="x", pady=(12, 0))
-        ttk.Label(box, textvariable=self.status, foreground="#555555",
-                  wraplength=260, justify="left").pack(anchor="w", pady=(8, 0))
-
-        actions = ttk.Frame(right)
-        actions.pack(fill="x", pady=(12, 0))
-        self.open_btn = ttk.Button(actions, text="Open output folder",
+        self.generate_btn.pack(side="left")
+        self.open_btn = ttk.Button(options, text="Open output folder",
                                    command=self._open_outdir, state="disabled")
-        self.open_btn.pack(fill="x")
+        self.open_btn.pack(side="left", padx=(8, 0))
 
-        logbox = ttk.LabelFrame(right, text="What was written", padding=8)
-        logbox.pack(fill="both", expand=True, pady=(12, 0))
-        self.log = self.tk.Text(logbox, height=10, wrap="word", relief="flat",
-                                background="#fbfbfc", foreground="#222222",
-                                font=self.small, padx=6, pady=6)
+        # ---- progress / status / log -------------------------------------
+        status_row = ttk.Frame(outer)
+        status_row.pack(fill="x", pady=(8, 4))
+        self.progress = ttk.Progressbar(status_row, mode="indeterminate", length=180)
+        self.progress.pack(side="left")
+        ttk.Label(status_row, textvariable=self.status_var, foreground="#444444").pack(
+            side="left", padx=(10, 0))
+
+        log_wrap = ttk.Frame(outer)
+        log_wrap.pack(fill="both", expand=False)
+        self.log = tk.Text(log_wrap, height=5, wrap="word", relief="flat",
+                           background="#fbfbfc", foreground="#222222",
+                           font=self.small, padx=6, pady=4)
         self.log.pack(side="left", fill="both", expand=True)
-        log_scroll = ttk.Scrollbar(logbox, orient="vertical", command=self.log.yview)
+        log_scroll = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=log_scroll.set)
         log_scroll.pack(side="right", fill="y")
         self.log.configure(state="disabled")
 
+        self.root.bind("<F5>", lambda e: self.refresh())
+        self.root.bind("<Alt-Up>", lambda e: self.go_up())
         self.root.bind("<Control-Return>", lambda e: self.generate())
-        self.root.bind("<F5>", lambda e: self.scan())
 
-    # -- scanning ----------------------------------------------------------
+    # -- start -------------------------------------------------------------
     def start(self):
-        self._apply_font_to_buttons()
-        self.scan()
-        self.root.after(120, self._poll)
-
-    def _poll(self):
-        """Drain worker results on the Tk thread, then check again shortly."""
-        while True:
+        if self.bold:
             try:
-                kind, payload, error = self.events.get_nowait()
-            except queue.Empty:
-                break
-            if kind == "rows":
-                self._apply_rows(payload, error)
-            elif kind == "result":
-                self._finish(payload, error)
+                self.generate_btn.configure(font=self.bold)
+            except Exception:  # noqa: BLE001
+                pass
+        if self.small:
+            try:
+                self.log.configure(font=self.small)
+            except Exception:  # noqa: BLE001
+                pass
+        self._build_folder_tree()
+        self.navigate(self.folder)
         self.root.after(120, self._poll)
+        self.root.after(250, self._offer_files_if_empty)
 
-    def _apply_font_to_buttons(self):
-        if not self.bold:
-            return
+    def _offer_files_if_empty(self):
+        if not self.added and not os.path.isdir(self.folder):
+            self._pick_files_dialog()
+
+    # -- navigation --------------------------------------------------------
+    def _build_folder_tree(self):
+        for label, path in _roots():
+            if not os.path.isdir(path) or self.folders.exists(path):
+                continue
+            self.folders.insert("", "end", iid=path, text=label, open=False)
+            self._add_placeholder(path)
+        for root_path in [core.BASE_DIR]:
+            self._reveal(root_path)
+
+    def _add_placeholder(self, node):
+        if self._has_subfolder(node):
+            self.folders.insert(node, "end", iid=node + "||more", text="\u2026")
+
+    def _has_subfolder(self, path):
         try:
-            self.generate_btn.configure(font=self.bold)
-        except Exception:  # noqa: BLE001
-            pass
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False) and is_folder_name(entry.name):
+                            return True
+                    except OSError:
+                        continue
+        except OSError:
+            return False
+        return False
 
-    def scan(self):
-        if self.busy:
+    def _fill_folder_node(self, node):
+        for child in self.folders.get_children(node):
+            self.folders.delete(child)
+        entries = []
+        try:
+            with os.scandir(node) as scanned:
+                for entry in scanned:
+                    try:
+                        if entry.is_dir(follow_symlinks=False) and is_folder_name(entry.name):
+                            entries.append(entry)
+                    except OSError:      # a broken link or a protected entry
+                        continue
+        except OSError:
             return
-        self.status.set("Reading the folder\u2026")
-        self.count.set("")
-        self.progress.start(14)
-        folder = self.folder
-        extra = list(self.extra_paths)
-
-        def work():
+        entries.sort(key=lambda e: e.name.lower())
+        for entry in entries[:400]:
+            path = entry.path
+            if self.folders.exists(path):
+                continue
             try:
-                paths = core.expand_inputs([folder]) + extra
-                seen, unique = set(), []
-                for path in paths:
-                    if path not in seen:
-                        seen.add(path)
-                        unique.append(path)
-                rows = collect_rows(unique)
-                error = ""
-            except Exception as exc:  # noqa: BLE001
-                rows, error = [], str(exc)
-            self.events.put(("rows", rows, error))
+                self.folders.insert(node, "end", iid=path, text=entry.name)
+            except Exception:  # noqa: BLE001 - a name Tk cannot show
+                continue
+            self._add_placeholder(path)
 
-        threading.Thread(target=work, daemon=True).start()
+    def _on_folder_open(self, _event=None):
+        node = self.folders.focus()
+        if node:
+            self._fill_folder_node(node)
 
-    def _apply_rows(self, rows, error):
-        self.progress.stop()
-        self.rows = rows
-        # keep the ticks that still exist; freshly found usable files are ticked
-        known = {row["path"] for row in rows}
-        self.checked &= known
-        first_load = not self.loaded_once
-        if first_load:
-            for row in rows:
-                if selectable(row):
-                    self.checked.add(row["path"])
-            self.loaded_once = True
-        self._populate()
-        if first_load and not rows:
-            # nothing next to the script: ask for the files straight away
-            self.root.after(250, self._add_files)
-        if error:
-            self.status.set("Could not read the folder")
-            self.messagebox.showerror(APP_TITLE, error, parent=self.root)
-        elif not rows:
-            self.status.set("No annexures found \u2014 use Add files\u2026")
-        else:
-            self.status.set("Ready.")
+    def _on_folder_select(self, _event=None):
+        if self.revealing:
+            return
+        node = self.folders.focus()
+        if node and os.path.isdir(node) and node != self.folder:
+            self.navigate(node)
 
-    def _populate(self):
-        tree = self.tree
+    def _reveal(self, path):
+        path = os.path.abspath(path)
+        chain = []
+        current = path
+        while True:
+            chain.append(current)
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+        for node in reversed(chain):
+            if not self.folders.exists(node):
+                parent = os.path.dirname(node)
+                if self.folders.exists(parent):
+                    self._fill_folder_node(parent)
+                elif parent == node:
+                    break
+            if self.folders.exists(node):
+                try:
+                    self.folders.item(node, open=True)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._fill_folder_node(node)
+        if self.folders.exists(path):
+            self.folders.selection_set(path)
+
+    def navigate(self, path):
+        path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"').strip("'")))
+        if os.path.isfile(path):
+            path = os.path.dirname(path)
+        if not os.path.isdir(path):
+            self.status_var.set("That folder does not exist: {}".format(path))
+            return
+        self.folder = path
+        self.path_var.set(path)
+        self.revealing = True
+        try:
+            self._reveal(path)
+        finally:
+            self.revealing = False
+        self.list_files()
+
+    def go_up(self):
+        parent = os.path.dirname(self.folder)
+        if parent and parent != self.folder:
+            self.navigate(parent)
+
+    def refresh(self):
+        self.list_files()
+
+    def _on_path_enter(self, _event=None):
+        self.navigate(self.path_var.get())
+        return "break"
+
+    # -- the file list -----------------------------------------------------
+    def _accepts(self, name):
+        if self.filter_var.get() == "All files":
+            return True
+        return name.lower().endswith(EXCEL_SUFFIXES) and not name.startswith("~$")
+
+    def list_files(self):
+        tree = self.files
         tree.delete(*tree.get_children(""))
-        if not self.rows:
-            tree.insert("", "end", iid="empty", text="No annexures found in this folder",
-                        values=("", "", "", ""), tags=("bad",))
-            self._update_count()
+        try:
+            entries = list(os.scandir(self.folder))
+        except OSError as exc:
+            self.status_var.set("Cannot read that folder: {}".format(exc))
             return
 
-        groups = {}
-        order = []
-        for row in self.rows:
-            if row.get("ok"):
-                key = (row.get("restaurant") or "Unknown outlet",
-                       str(row.get("rest_id") or row.get("gstin") or ""))
-            else:
-                key = ("Other files \u2014 not annexures", "")
-            if key not in groups:
-                groups[key] = []
-                order.append(key)
-            groups[key].append(row)
-        order.sort(key=lambda k: (not k[1], k[0], k[1]))
+        dirs = []
+        files = []
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if is_folder_name(entry.name):
+                        dirs.append(entry)
+                elif entry.is_file(follow_symlinks=False) and self._accepts(entry.name):
+                    files.append(entry)
+            except OSError:
+                continue
+        dirs.sort(key=lambda e: e.name.lower())
+        files.sort(key=lambda e: e.name.lower())
 
-        for name, ident in order:
-            files = groups[(name, ident)]
-            usable = [f for f in files if selectable(f)]
-            ticked = [f for f in usable if f["path"] in self.checked]
-            total_orders = sum(float(f.get("orders") or 0) for f in usable if not f.get("dup_of"))
-            total_payout = sum(float(f.get("payout") or 0) for f in usable if not f.get("dup_of"))
-            label = name + ("  (ID {})".format(ident) if ident else "")
-            group_iid = "g|" + name + "|" + ident
-            tree.insert(
-                "", "end", iid=group_iid, text=label, open=True,
-                values=(CHECKED if usable and len(ticked) == len(usable) else
-                        (UNCHECKED if not ticked else CHECKED),
-                        "\u2014", "{:g}".format(total_orders), money(total_payout)),
-                tags=("group",))
+        for entry in dirs:
+            tree.insert("", "end", iid=entry.path,
+                        values=(FOLDER_ICON + "  " + entry.name, "", "", "", ""),
+                        tags=("dir",))
+        for entry in files:
+            try:
+                stat = entry.stat()
+                modified = datetime.fromtimestamp(stat.st_mtime).strftime("%d-%m-%Y %H:%M")
+                size = human_size(stat.st_size)
+            except OSError:
+                modified, size = "", ""
+            outlet, cycle = quick_meta(entry.name)
+            tree.insert("", "end", iid=entry.path,
+                        values=(entry.name, modified, size, outlet, cycle))
 
-            for row in files:
-                path = row["path"]
-                name_text = os.path.basename(path)
-                if row.get("dup_of"):
-                    period = "duplicate \u2014 read once"
-                    tags = ("dupe",)
-                elif not row.get("ok"):
-                    period = row.get("why") or "not a Swiggy annexure"
-                    tags = ("bad",)
-                elif str(path).lower().endswith(".xls"):
-                    period = "open in Excel and save as .xlsx"
-                    tags = ("bad",)
-                else:
-                    period = str(row.get("period") or "")
-                    tags = ()
-                tree.insert(
-                    group_iid, "end", iid=path, text=name_text,
-                    values=(CHECKED if path in self.checked else UNCHECKED,
-                            period,
-                            "{:g}".format(float(row.get("orders") or 0)) if row.get("orders") not in ("", None) else "",
-                            money(row.get("payout"))),
-                    tags=tags)
+        self.status_var.set("{} folder(s), {} file(s) in {}".format(
+            len(dirs), len(files), self.folder))
         self._update_count()
 
-    # -- selection ---------------------------------------------------------
-    @property
-    def rows_by_path(self):
-        return {row["path"]: row for row in self.rows}
+    def _select_all_files(self, _event=None):
+        items = [iid for iid in self.files.get_children("") if os.path.isfile(iid)]
+        if items:
+            self.files.selection_set(items)
+        return "break"
 
-    def _toggle(self, path):
-        row = self.rows_by_path.get(path)
-        if not row or not selectable(row):
+    def _on_file_double(self, _event=None):
+        selection = self.files.selection()
+        focus = self.files.focus()
+        target = focus or (selection[0] if selection else "")
+        if not target:
+            return "break"
+        if os.path.isdir(target):
+            self.navigate(target)
+        elif os.path.isfile(target):
+            self._add_paths([target])
+        return "break"
+
+    # -- the basket --------------------------------------------------------
+    def add_selected(self):
+        paths = [p for p in self.files.selection() if os.path.isfile(p)]
+        if not paths and os.path.isfile(self.files.focus()):
+            paths = [self.files.focus()]
+        if not paths:
+            self.status_var.set("Select a file first (or double-click it).")
             return
-        if path in self.checked:
-            self.checked.discard(path)
+        self._add_paths(paths)
+
+    def _add_paths(self, paths):
+        fresh = [p for p in paths if p not in self.added]
+        if not fresh:
+            self.status_var.set("Already in the selection.")
+            return
+        for path in fresh:
+            cached = self.info_cache.get(path)
+            self.added[path] = {"row": cached, "dup": False}
+        self._render_basket()
+        todo = [p for p in fresh if self.info_cache.get(p) is None]
+        if todo:
+            self.pending.update(todo)
+            self.reading = len(self.pending)
+            self.status_var.set("Reading {} file(s)\u2026".format(len(todo)))
+            threading.Thread(target=self._describe_worker, args=(todo,), daemon=True).start()
         else:
-            self.checked.add(path)
-        self._refresh_row(path)
-        parent = self.tree.parent(path)
-        if parent:
-            self._refresh_group(parent)
-        self._update_count()
+            self.status_var.set("{} file(s) selected.".format(len(self.added)))
 
-    def _toggle_group(self, group_iid):
-        children = [p for p in self.tree.get_children(group_iid)
-                    if p in self.rows_by_path and selectable(self.rows_by_path[p])]
-        turn_on = not all(p in self.checked for p in children)
-        for path in children:
-            if turn_on:
-                self.checked.add(path)
+    def _describe_worker(self, paths):
+        try:
+            rows = describe(paths)
+            error = ""
+        except Exception as exc:  # noqa: BLE001
+            rows, error = [], str(exc)
+        self.events.put(("described", {"paths": paths, "rows": rows}, error))
+
+    def _apply_described(self, payload, error):
+        asked = list(payload.get("paths") or [])
+        by_path = {row["path"]: row for row in (payload.get("rows") or [])}
+        for path in asked:
+            item = self.added.get(path)
+            if not item:
+                continue
+            if path in by_path:
+                item["row"] = by_path[path]
+                self.info_cache[path] = by_path[path]
+            elif item["row"] is None:
+                item["row"] = {
+                    "path": path, "ok": False, "dup_of": None,
+                    "why": error or "could not read this file",
+                    "restaurant": "", "rest_id": "", "gstin": "",
+                    "period": "", "orders": "", "payout": "",
+                }
+        self.pending.difference_update(asked)
+        self.reading = len(self.pending)
+        self._render_basket()
+        if error:
+            self.status_var.set("Could not read the file details: {}".format(error))
+        elif self.reading:
+            self.status_var.set("Reading {} file(s)\u2026".format(self.reading))
+        else:
+            self.status_var.set("Ready \u2014 press Generate reports.")
+
+    def _mark_duplicates(self):
+        seen = {}
+        for path, item in self.added.items():
+            row = item["row"]
+            item["dup"] = False
+            if not row or not row.get("ok"):
+                continue
+            key = duplicate_signature(row)
+            if key in seen:
+                item["dup"] = True
             else:
-                self.checked.discard(path)
-            self._refresh_row(path)
-        self._refresh_group(group_iid)
+                seen[key] = path
+
+    def _render_basket(self):
+        self._mark_duplicates()
+        tree = self.chosen
+        tree.delete(*tree.get_children(""))
+        for path, item in self.added.items():
+            row = item["row"]
+            name = os.path.basename(path)
+            if row is None:
+                values = (name, "", "reading\u2026", "", "", "")
+                tags = ()
+            elif not row.get("ok"):
+                values = (name, "", "", "", "", row.get("why") or "not an annexure")
+                tags = ("dup",)
+            else:
+                note = "duplicate \u2014 read once" if item["dup"] else ""
+                outlet = "{} ({})".format(row.get("restaurant") or "", row.get("rest_id") or "").strip()
+                values = (name, outlet, row.get("period") or "",
+                          "{:g}".format(float(row.get("orders") or 0)),
+                          money(row.get("payout")), note)
+                tags = ("dup",) if item["dup"] else ()
+            tree.insert("", "end", iid=path, values=values, tags=tags)
         self._update_count()
-
-    def _refresh_row(self, path):
-        if not self.tree.exists(path):
-            return
-        values = list(self.tree.item(path, "values"))
-        values[0] = CHECKED if path in self.checked else UNCHECKED
-        self.tree.item(path, values=values)
-
-    def _refresh_group(self, group_iid):
-        children = [p for p in self.tree.get_children(group_iid)
-                    if p in self.rows_by_path and selectable(self.rows_by_path[p])]
-        if not children:
-            return
-        ticked = [p for p in children if p in self.checked]
-        values = list(self.tree.item(group_iid, "values"))
-        values[0] = CHECKED if len(ticked) == len(children) else UNCHECKED
-        self.tree.item(group_iid, values=values)
-
-    def _check_all(self, value):
-        for row in self.rows:
-            if selectable(row):
-                if value:
-                    self.checked.add(row["path"])
-                else:
-                    self.checked.discard(row["path"])
-        self._populate()
 
     def _update_count(self):
-        selected = [row for row in self.rows if row["path"] in self.checked and row.get("ok")]
-        orders, payout = summarise(self.rows, self.checked)
-        if selected:
-            self.count.set("{} file(s) selected \u00b7 {} orders \u00b7 {} net payout".format(
-                len(selected), orders, money(payout)))
+        rows = [item["row"] for item in self.added.values() if item["row"]]
+        paths = {row["path"] for row in rows if row.get("ok")}
+        for path, item in self.added.items():
+            if item["dup"]:
+                paths.discard(path)
+        if not self.added:
+            self.count_var.set("Nothing selected")
         else:
-            self.count.set("Nothing selected")
+            orders, payout = summarise(rows, paths)
+            self.count_var.set("{} file(s) selected \u00b7 {} orders \u00b7 {} net payout".format(
+                len(paths), orders, money(payout)))
 
-    # -- events ------------------------------------------------------------
-    def _on_click(self, event):
-        region = self.tree.identify_region(event.x, event.y)
-        if region not in ("cell", "tree"):
-            return None
-        iid = self.tree.identify_row(event.y)
-        if not iid or iid == "empty":
-            return None
-        column = self.tree.identify_column(event.x)
-        if iid.startswith("g|"):
-            self._toggle_group(iid)
-            return "break"
-        if column == "#1" or region == "tree":
-            self._toggle(iid)
-            return "break"
-        return None
+    def remove_selected(self):
+        for path in self.chosen.selection():
+            self.added.pop(path, None)
+        self._render_basket()
 
-    def _on_space(self, _event):
-        iid = self.tree.focus()
-        if not iid:
-            return None
-        if iid.startswith("g|"):
-            self._toggle_group(iid)
-        else:
-            self._toggle(iid)
-        return "break"
+    def clear_selected(self):
+        self.added.clear()
+        self._render_basket()
 
-    def _on_double(self, event):
-        iid = self.tree.identify_row(event.y)
-        if not iid or iid == "empty":
-            return None
-        if iid.startswith("g|"):
-            self._toggle_group(iid)
-            return "break"
-        self._toggle(iid)
-        return "break"
-
-    # -- buttons -----------------------------------------------------------
-    def _add_files(self):
-        chosen = self.filedialog.askopenfilenames(
-            parent=self.root, title="Choose Swiggy annexures",
-            initialdir=self.folder,
-            filetypes=[("Excel workbooks", "*.xlsx *.xlsm *.xls"), ("All files", "*.*")])
-        if not chosen:
-            return
-        for path in chosen:
-            path = os.path.abspath(path)
-            if path not in self.extra_paths:
-                self.extra_paths.append(path)
-            self.checked.add(path)
-        self.scan()
-
-    def _add_folder(self):
-        chosen = self.filedialog.askdirectory(
-            parent=self.root, title="Choose the folder with the annexures",
-            initialdir=self.folder)
-        if not chosen:
-            return
-        found = core.expand_inputs([chosen])
-        if not found:
-            self.messagebox.showinfo(APP_TITLE,
-                                     "No Excel files found in that folder.", parent=self.root)
-            return
-        for path in found:
-            if path not in self.extra_paths:
-                self.extra_paths.append(path)
-        self.scan()
-
+    # -- options / generate ------------------------------------------------
     def _choose_outdir(self):
         chosen = self.filedialog.askdirectory(
             parent=self.root, title="Where should the reports go?",
@@ -570,15 +748,24 @@ class App:
         if self.last_outdir and os.path.isdir(self.last_outdir):
             open_path(self.last_outdir)
 
-    # -- generate ----------------------------------------------------------
+    def _generate_paths(self):
+        paths = []
+        for path, item in self.added.items():
+            row = item["row"]
+            if row and row.get("ok") and not item["dup"]:
+                paths.append(path)
+        return paths
+
     def generate(self):
         if self.busy:
             return
-        paths = [row["path"] for row in self.rows
-                 if row["path"] in self.checked and row.get("ok") and not row.get("dup_of")]
+        if self.reading:
+            self.status_var.set("Still reading the selected files \u2014 one moment\u2026")
+            return
+        paths = self._generate_paths()
         if not paths:
-            self.messagebox.showinfo(APP_TITLE,
-                                     "Tick at least one annexure first.", parent=self.root)
+            self.messagebox.showinfo(APP_TITLE, "Select at least one readable annexure.",
+                                     parent=self.root)
             return
 
         outdir = self.outdir_var.get().strip() or "reports"
@@ -596,13 +783,13 @@ class App:
         self.busy = True
         self.generate_btn.state(["disabled"])
         self.progress.start(14)
-        self.status.set("Building the reports\u2026")
+        self.status_var.set("Building the reports\u2026")
         self._write_log([], clear=True)
 
         def work():
             try:
-                result = core.generate_reports(
-                    paths, outdir, gst_rate=gst_rate, write_csv=self.csv_var.get())
+                result = core.generate_reports(paths, outdir, gst_rate=gst_rate,
+                                               write_csv=self.csv_var.get())
                 error = ""
             except Exception as exc:  # noqa: BLE001
                 result, error = None, str(exc)
@@ -616,13 +803,12 @@ class App:
         self.progress.stop()
 
         if error:
-            self.status.set("Failed \u2014 see the message")
+            self.status_var.set("Failed \u2014 see the message")
             self.messagebox.showerror(APP_TITLE, error, parent=self.root)
             return
         if not result or not result["groups"]:
-            self.status.set("No readable annexures in the selection")
-            self.messagebox.showinfo(APP_TITLE,
-                                     "No readable Swiggy annexures in the selection.",
+            self.status_var.set("No readable annexures in the selection")
+            self.messagebox.showinfo(APP_TITLE, "No readable Swiggy annexures in the selection.",
                                      parent=self.root)
             return
 
@@ -631,7 +817,7 @@ class App:
             if group.get("error"):
                 lines.append("{} \u2014 FAILED: {}".format(group["label"], group["error"]))
                 continue
-            lines.append("{}".format(group["label"]))
+            lines.append(group["label"])
             lines.append("   {} orders \u00b7 {} billed \u00b7 {} reportable \u00b7 {} net".format(
                 group["orders"], money(group["billed"]), money(group["reportable"]),
                 money(group["net_payout"])))
@@ -645,14 +831,26 @@ class App:
         self._write_log(lines, clear=True)
         self.last_outdir = result["outdir"]
         self.open_btn.state(["!disabled"])
-        self.status.set("Done \u2014 {} order(s) in {} report(s)".format(
+        self.status_var.set("Done \u2014 {} order(s) in {} report(s)".format(
             result["orders"], len(result["groups"])))
-
         self.messagebox.showinfo(
             APP_TITLE,
             "Reports written to:\n{}\n\n{} order(s) across {} outlet(s).".format(
                 result["outdir"], result["orders"], len(result["groups"])),
             parent=self.root)
+
+    # -- worker results ----------------------------------------------------
+    def _poll(self):
+        while True:
+            try:
+                kind, payload, error = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "described":
+                self._apply_described(payload, error)
+            elif kind == "result":
+                self._finish(payload, error)
+        self.root.after(120, self._poll)
 
     # -- log ---------------------------------------------------------------
     def _write_log(self, lines, clear=False):
@@ -663,3 +861,11 @@ class App:
             self.log.insert("end", "\n".join(lines) + "\n")
         self.log.see("end")
         self.log.configure(state="disabled")
+
+    # -- kept for the old "Add files…" shortcut ----------------------------
+    def _pick_files_dialog(self):
+        chosen = self.filedialog.askopenfilenames(
+            parent=self.root, title="Choose Swiggy annexures", initialdir=self.folder,
+            filetypes=[("Excel workbooks", "*.xlsx *.xlsm *.xls"), ("All files", "*.*")])
+        if chosen:
+            self._add_paths([os.path.abspath(p) for p in chosen])

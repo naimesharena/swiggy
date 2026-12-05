@@ -192,48 +192,56 @@ python3 -m venv .venv && .venv/bin/pip install openpyxl
 .venv/bin/python build_reports.py --ui       # optional: the same menu in a browser
 ```
 
-### Desktop file picker
+### Desktop file picker (Explorer-style)
 
 Double-click **`build_reports.py`** (or **`run_reports.pyw`**, which opens without a console window on
-Windows). A normal window appears — no browser, no terminal questions:
+Windows). A normal window appears with a folder tree and a file list, like Windows Explorer:
 
 ```
-┌ Swiggy payout reports ────────────────────────────────────────────────────┐
-│ Select all  Clear  Add files…  Add folder…  Refresh                       │
-│ ┌───────────────────────────────────────────────────────────────────────┐ │
-│ │ ▾ Cheesecake Mills  (ID 544662)            ☑   —     95   ₹30,139.91  │ │
-│ │     invoice_Annexure_544662_09092026_…     ☑  01–05 Sep  19  ₹6,845.46 │ │
-│ │     invoice_Annexure_544662_16092026_…     ☑  06–12 Sep  25  ₹7,479.09 │ │
-│ │ ▾ Cheesecake Mills  (ID 833170)            ☑   —     78   ₹25,416.90  │ │
-│ └───────────────────────────────────────────────────────────────────────┘ │
-│ GST rate [auto ▾]   Output folder [reports        ] […]                   │
-│ ☑ Also write the order-level CSV                                          │
-│ [ Generate reports ]                                                      │
-└───────────────────────────────────────────────────────────────────────────┘
+┌ Swiggy payout reports ───────────────────────────────────────────────────────────────────┐
+│ [↑ Up]  [🏠 Project]  [ C:\Users\…\swiggy                              ]  [Go]  [Excel ▾] │
+│ ┌ Folders ─────────────┐ ┌ Files ─────────────────────────────────────────────────────┐ │
+│ │ ▾ C:\                │ │ 📁  creamy               —            —      —       —     │ │
+│ │   ▾ Users            │ │    invoice_Annexure_544662_09092026_…  01-09-2026  19  544662│ │
+│ │     ▾ naimesh        │ │    invoice_Annexure_544662_16092026_…  06-09-2026  25  544662│ │
+│ │       ▸ swiggy       │ │    invoice_Annexure_544662_23092026_…  13-09-2026  24  544662│ │
+│ │       ▸ Documents    │ │    …                                                       │ │
+│ └──────────────────────┘ └────────────────────────────────────────────────────────────┘ │
+│ [ Add selected files → ]   select one or more (Ctrl/Shift-click), or double-click a file │
+│ ┌ Selected annexures ───────────────────────────────────────────────────────────────────┐ │
+│ │ File                          Outlet                 Payout period        Orders  Net │ │
+│ │ invoice_Annexure_…_09092026…  Cheesecake Mills (544662) 01–05 Sep         19   ₹6,845.46│
+│ │ invoice_Annexure_…_16092026…  Cheesecake Mills (544662) 06–12 Sep         25   ₹7,479.09│
+│ └───────────────────────────────────────────────────────────────────────────────────────┘ │
+│ GST rate [auto ▾]  Output [reports          ] […]  ☑ CSV  [Generate reports] [Open folder]│
+└───────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- every annexure is listed **grouped by outlet** with its period, order count and payout;
-- tick the check column (`☑`), double-click a row, or press Space; click an outlet row to tick all of its files;
-- **Add files…** opens the normal Windows/macOS file dialog, **Add folder…** pulls in every annexure in a
-  folder — so files can live anywhere, not just next to the script;
-- duplicates are shown as *"duplicate — read once"* and cannot be ticked, so nothing is ever counted twice;
-- choose the GST rate, the output folder and whether to write the CSV, then press **Generate reports**
-  (or Ctrl+Enter). The window shows what was written and **Open output folder** takes you there.
+- **Browse anywhere.** The left pane is the folder tree (all drives on Windows, `/` and home elsewhere,
+  plus a *Project* shortcut). Double-click a folder in the right pane to open it, press **↑ Up**, type a
+  path in the box and press Enter, or press F5 to refresh. Only Excel workbooks are listed by default;
+  switch the drop-down to *All files* if needed.
+- **Pick the files.** Select one or more with Ctrl/Shift-click (Ctrl+A selects the whole folder) and press
+  **Add selected files →**, or simply double-click a file. Files can come from different folders — the
+  list builds up as you go.
+- **Check before you build.** Every added file is read once in the background and shown with its outlet,
+  payout period, order count and net payout, so the right weeks are easy to confirm.
+- **Duplicates are caught.** The same annexure kept in two folders is marked *"duplicate — read once"* and
+  left out of the totals, so nothing is counted twice.
+- Choose the GST rate, output folder and CSV option, then **Generate reports** (or Ctrl+Enter). The log
+  at the bottom shows what was written and **Open output folder** takes you there.
 
 Tkinter ships with the standard Python installers on Windows and macOS. On Linux it is often a separate
 package (`sudo apt install python3-tk`); without it the tool falls back to the terminal menu, and `--ui`
-still works.
+still serves the browser version.
 
-The browser version is still there if you ever want it (`.venv/bin/python build_reports.py --ui`,
-then http://localhost:8000 — it also accepts drag-and-drop uploads into `incoming/`).
-
-The policy rules and the desktop window are covered by two plain-Python tests (no test framework needed):
+The policy rules and the picker are covered by two plain-Python tests (no test framework needed):
 
 ```bash
 .venv/bin/python tests/test_policy.py
 # policy checks passed: 80% / 40% / nil / 100% all tie to the annexure
 .venv/bin/python tests/test_gui_window.py
-# gui checks passed: grouping, ticking, duplicates, counts, results
+# gui checks passed: explorer, selection, duplicates, navigation, generate
 ```
 
 ### Terminal menu

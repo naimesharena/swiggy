@@ -29,6 +29,16 @@ class Widget:
         return None
     def pack_forget(self, *a, **k):
         return None
+    def rowconfigure(self, *a, **k):
+        return None
+    def columnconfigure(self, *a, **k):
+        return None
+    def protocol(self, *a, **k):
+        return None
+    def winfo_screenwidth(self):
+        return 1920
+    def winfo_screenheight(self):
+        return 1080
 
     # config
     def configure(self, *a, **k):
@@ -108,6 +118,7 @@ class Treeview(Widget):
         super().__init__(master, **kw)
         self.items = {}
         self._focus = ""
+        self._selection = ()
         self._seq = 0
 
     def heading(self, col, **kw):
@@ -155,6 +166,21 @@ class Treeview(Widget):
         if iid is not None:
             self._focus = iid
         return self._focus
+
+    def selection(self):
+        return tuple(self._selection)
+
+    def selection_set(self, items):
+        if isinstance(items, str):
+            items = (items,)
+        self._selection = tuple(items)
+        if self._selection:
+            self._focus = self._selection[0]
+
+    def selection_remove(self, items):
+        if isinstance(items, str):
+            items = (items,)
+        self._selection = tuple(i for i in self._selection if i not in items)
 
     def see(self, *a):
         return None
@@ -280,6 +306,19 @@ class Scrollbar(Widget):
         return None
 
 
+class Panedwindow(Widget):
+    def __init__(self, master=None, **kw):
+        super().__init__(master, **kw)
+        self.panes = []
+
+    def add(self, child, weight=1):
+        self.panes.append((child, weight))
+
+
+class Separator(Widget):
+    pass
+
+
 def _install():
     tk = types.ModuleType("tkinter")
     tk.Tk = Tk
@@ -294,7 +333,9 @@ def _install():
     ttk.Entry, ttk.Progressbar = Entry, Progressbar
     ttk.Scrollbar, ttk.Treeview = Scrollbar, Treeview
     ttk.LabelFrame = LabelFrame
-    ttk.Style = lambda *a, **k: types.SimpleNamespace(theme_use=lambda *a: None)
+    ttk.Panedwindow, ttk.Separator = Panedwindow, Separator
+    ttk.Style = lambda *a, **k: types.SimpleNamespace(
+        theme_use=lambda *a: None, configure=lambda *a, **k: None)
 
     font = types.ModuleType("tkinter.font")
     font.nametofont = nametofont

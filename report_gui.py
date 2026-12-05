@@ -344,12 +344,16 @@ class App:
         # keep the ticks that still exist; freshly found usable files are ticked
         known = {row["path"] for row in rows}
         self.checked &= known
-        if not self.loaded_once:
+        first_load = not self.loaded_once
+        if first_load:
             for row in rows:
                 if selectable(row):
                     self.checked.add(row["path"])
             self.loaded_once = True
         self._populate()
+        if first_load and not rows:
+            # nothing next to the script: ask for the files straight away
+            self.root.after(250, self._add_files)
         if error:
             self.status.set("Could not read the folder")
             self.messagebox.showerror(APP_TITLE, error, parent=self.root)

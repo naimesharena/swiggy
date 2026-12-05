@@ -20,9 +20,9 @@ One folder per outlet, with a small `index.txt` listing what was produced where:
 | `Cheesecake_Mills_833170/…` | The same three files for the Adajan outlet (78 orders) |
 | `index.txt` | Which outlet is in which folder, with order counts and net payouts |
 
-You do not have to use the command line to choose the files: `build_reports.py --ui` opens a browser page
-that lists the annexures grouped by outlet and builds the reports from the ones you tick — see
-[Re-running](#re-running). Files dropped on that page are kept in `incoming/`.
+You do not have to use the command line to choose the files: **double-click `build_reports.py`** (or run it
+with no arguments) and a desktop window opens, listing the annexures grouped by outlet so you can tick the
+ones you want — see [Re-running](#re-running).
 
 ### 1. Consolidation report — sheets
 
@@ -186,35 +186,54 @@ Section 9(5) reconciliation in the GST working.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install openpyxl
-.venv/bin/python build_reports.py --ui       # browser file picker (recommended)
+.venv/bin/python build_reports.py            # desktop file picker (or just double-click the file)
 .venv/bin/python build_reports.py --all      # every annexure in this folder, no menu
-.venv/bin/python build_reports.py            # the old terminal menu, still available
+.venv/bin/python build_reports.py --term     # the terminal menu
+.venv/bin/python build_reports.py --ui       # optional: the same menu in a browser
 ```
 
-### Browser file picker
+### Desktop file picker
 
-`build_reports.py --ui` (or `python report_app.py`) starts a small local page — no internet, no extra
-packages, nothing leaves the machine:
-
-- every annexure is listed **grouped by outlet**, with its payout period, order count and net payout;
-- tick one file, a few, or **Select all**, and press **Generate reports**;
-- new files can be **dragged onto the page** (they are copied into `incoming/`) instead of being put in the
-  project folder by hand;
-- the GST rate and output folder are chosen on the page, and each finished workbook is offered as a download;
-- duplicates are badged *"duplicate of file N — read once"* and are never counted twice.
+Double-click **`build_reports.py`** (or **`run_reports.pyw`**, which opens without a console window on
+Windows). A normal window appears — no browser, no terminal questions:
 
 ```
-.venv/bin/python build_reports.py --ui           # http://localhost:8000
-PORT=8080 .venv/bin/python report_app.py         # a different port
+┌ Swiggy payout reports ────────────────────────────────────────────────────┐
+│ Select all  Clear  Add files…  Add folder…  Refresh                       │
+│ ┌───────────────────────────────────────────────────────────────────────┐ │
+│ │ ▾ Cheesecake Mills  (ID 544662)            ☑   —     95   ₹30,139.91  │ │
+│ │     invoice_Annexure_544662_09092026_…     ☑  01–05 Sep  19  ₹6,845.46 │ │
+│ │     invoice_Annexure_544662_16092026_…     ☑  06–12 Sep  25  ₹7,479.09 │ │
+│ │ ▾ Cheesecake Mills  (ID 833170)            ☑   —     78   ₹25,416.90  │ │
+│ └───────────────────────────────────────────────────────────────────────┘ │
+│ GST rate [auto ▾]   Output folder [reports        ] […]                   │
+│ ☑ Also write the order-level CSV                                          │
+│ [ Generate reports ]                                                      │
+└───────────────────────────────────────────────────────────────────────────┘
 ```
 
-It binds to `0.0.0.0` so it also works behind a forwarded port or in a container.
+- every annexure is listed **grouped by outlet** with its period, order count and payout;
+- tick the check column (`☑`), double-click a row, or press Space; click an outlet row to tick all of its files;
+- **Add files…** opens the normal Windows/macOS file dialog, **Add folder…** pulls in every annexure in a
+  folder — so files can live anywhere, not just next to the script;
+- duplicates are shown as *"duplicate — read once"* and cannot be ticked, so nothing is ever counted twice;
+- choose the GST rate, the output folder and whether to write the CSV, then press **Generate reports**
+  (or Ctrl+Enter). The window shows what was written and **Open output folder** takes you there.
 
-The policy rules themselves are covered by `tests/test_policy.py` (plain Python, no test framework needed):
+Tkinter ships with the standard Python installers on Windows and macOS. On Linux it is often a separate
+package (`sudo apt install python3-tk`); without it the tool falls back to the terminal menu, and `--ui`
+still works.
+
+The browser version is still there if you ever want it (`.venv/bin/python build_reports.py --ui`,
+then http://localhost:8000 — it also accepts drag-and-drop uploads into `incoming/`).
+
+The policy rules and the desktop window are covered by two plain-Python tests (no test framework needed):
 
 ```bash
 .venv/bin/python tests/test_policy.py
 # policy checks passed: 80% / 40% / nil / 100% all tie to the annexure
+.venv/bin/python tests/test_gui_window.py
+# gui checks passed: grouping, ticking, duplicates, counts, results
 ```
 
 ### Terminal menu
@@ -253,7 +272,8 @@ Any file that is not a Swiggy annexure (a previous report, a template) is shown 
 | `--outdir DIR` / `-o` | where to write the reports (default: `reports/`) |
 | `--gst-rate N` | force the GST rate instead of auto-detecting it |
 | `--no-csv` | skip the order-level CSV |
-| `--ui` | open the browser file picker instead of the terminal menu |
+| `--term` | use the terminal menu instead of the desktop window |
+| `--ui` | open the browser menu instead of the desktop window |
 | `--port N` | port for `--ui` (default 8000, or `$PORT`) |
 
 Examples:

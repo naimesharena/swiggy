@@ -18,13 +18,15 @@ and it builds two workbooks **per restaurant / GSTIN**:
 
 Usage
 -----
-  python3 build_reports.py                                  # interactive menu
+  python3 build_reports.py                                  # desktop file picker (or double-click)
   python3 build_reports.py --all                            # every annexure found in this folder
   python3 build_reports.py --list                           # just show what would be read
   python3 build_reports.py a.xlsx b.xlsx                    # specific files
   python3 build_reports.py "D:/annexures/*.xlsx"            # a glob
   python3 build_reports.py --dir "D:/annexures" --all       # a folder
   python3 build_reports.py --all --outdir out --gst-rate 5
+  python3 build_reports.py --term                           # the terminal menu instead
+  python3 build_reports.py --ui                             # the same menu in a browser
 
 Files for different restaurants / GSTINs can be mixed in one run: the reports are
 grouped, and a separate pair of workbooks is written for each restaurant.
@@ -3604,7 +3606,8 @@ def build_arguments(argv=None):
     parser = argparse.ArgumentParser(
         description="Build the consolidated Swiggy payout report and the GST return working "
                     "from one or more weekly annexures.",
-        epilog="With no arguments an interactive file-selection menu is shown.")
+        epilog="With no arguments the desktop file-selection menu opens; use --term for the "
+               "terminal menu, or --all to skip the menu entirely.")
     parser.add_argument("files", nargs="*",
                         help="annexure files, folders or globs (e.g. a.xlsx b.xlsx or 'D:/x/*.xlsx')")
     parser.add_argument("--dir", "-d", dest="folder", default=BASE_DIR,
@@ -3618,8 +3621,10 @@ def build_arguments(argv=None):
     parser.add_argument("--gst-rate", type=float, default=None,
                         help="GST rate in per cent, e.g. 5 or 18 (default: auto-detect)")
     parser.add_argument("--no-csv", action="store_true", help="skip the order-level CSV export")
+    parser.add_argument("--term", action="store_true",
+                        help="ask for the files in the terminal instead of opening the desktop window")
     parser.add_argument("--ui", action="store_true",
-                        help="open the browser file-selection menu instead of the terminal one")
+                        help="serve the file-selection menu in a browser instead of the desktop window")
     parser.add_argument("--port", type=int, default=0,
                         help="port for --ui (default: 8000, or $PORT)")
     return parser.parse_args(argv)
@@ -3635,6 +3640,16 @@ def main(argv=None):
     folder = os.path.abspath(os.path.expanduser(args.folder))
     outdir = os.path.abspath(os.path.expanduser(args.outdir))
     gst_rate = (args.gst_rate / 100.0) if args.gst_rate else None
+
+    # No files given on the command line: open the desktop picker.  If there
+    # is no display (or tkinter is missing) fall through to the terminal menu.
+    if not (args.files or args.all or args.list or args.term):
+        try:
+            import report_gui
+            if report_gui.run(folder=folder, outdir=outdir, gst_rate=args.gst_rate):
+                return 0
+        except Exception:  # noqa: BLE001 - a missing GUI must not stop the tool
+            pass
 
     # ---- work out which files to read ------------------------------------
     if args.files:

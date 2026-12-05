@@ -50,7 +50,11 @@ PREPARED_ON = datetime.now().strftime("%d %B %Y")
 
 # Default tax rate; can be overridden with --gst-rate or left to auto-detection.
 GST_RATE = 0.05
-CANCELLATION_COMPENSATION_RATE = 0.80
+CANCELLATION_COMPENSATION_RATE = 0.80        # MFR compliant + food marked ready
+CANCELLATION_COMPENSATION_NOT_READY = 0.40   # food not marked ready / MFR not compliant
+CANCELLATION_COMPENSATION_PICKED_UP = 1.00   # already picked up - the supply stands
+CANCELLATION_COMPENSATION_NONE = 0.00        # within 1 minute / cancelled before acceptance
+CANCELLATION_FREE_WINDOW_MINUTES = 1.0
 TDS_RATE = 0.001  # Section 194-O, 0.1%
 
 # GST state codes, used to describe the place of supply from the GSTIN.
@@ -170,21 +174,53 @@ MONTH_ABBR = {"january": "Jan", "february": "Feb", "march": "Mar", "april": "Apr
 # --------------------------------------------------------------------------
 # Cancellation compensation policy
 # --------------------------------------------------------------------------
-# When an order is cancelled before pickup and the cancellation is NOT on the
-# restaurant (i.e. cancelled by the customer or by Swiggy), Swiggy compensates the
-# restaurant at 80% of the order value: "You will be paid 80% less commissions as
-# compensation."  The restaurant is taxed on that compensation value, not on the
-# full value the customer had paid:
+# Swiggy's policy for an order the buyer (or Swiggy) cancels, in the order the
+# rules apply:
 #
-#       compensation value (pre-tax) = 80% x net bill value
-#       GST discharged u/s 9(5)      = GST rate x compensation value
-#       TDS u/s 194-O                = 0.1% x compensation value
-#       commission / collection      = charged on 80% x total customer paid
-#       balance 20% + GST            = deducted as 'Customer Cancellations'
+#   1. cancelled within 1 minute of placing the order .............. nil
+#   2. accepted, prepared AND picked up ............................. 100%
+#      of the gross value after service fee / other deductibles
+#   3. accepted but NOT picked up:
+#        a. MFR compliant in the previous week
+#             - food marked ready ................................... 80%
+#               of the gross value
+#             - food NOT marked ready ............................... 40%
+#               of the net value (order value excluding tax)
+#        b. not MFR compliant in the previous week ................. 40%
+#           of the net value
+#   4. cancelled before the restaurant accepted/confirmed .......... nil
+#   5. pre-packaged items cancelled before pickup .................. nil
 #
-# Everything below is derived from that basis, so the working can be re-checked
-# against the annexures order by order.
+# The restaurant is taxed on the compensation it actually receives, so
+#       reportable value          = rate x net bill value
+#       GST discharged u/s 9(5)   = GST rate x reportable value
+#       TDS u/s 194-O             = 0.1% x reportable value
+#       un-compensated balance    = (1 - rate) x net bill value
+# and the annexure credits the full customer payment (A) and deducts that
+# balance, GST-inclusive, as 'Complaint & Cancellation Charges' (line C).
+#
+# Rates 4 and 5 cannot be detected from the annexure (it carries no order
+# acceptance timestamp and no pre-packaged flag); they are disclosed as
+# caveats. "MFR compliant" is taken from the per-order 'MFR Accurate?' flag,
+# the only compliance signal the annexure carries.
 MERCHANT_CANCEL_WORDS = ("MERCHANT", "RESTAURANT", "OUTLET", "SELF")
+
+CANCELLATION_POLICY_ROWS = [
+    ("Buyer cancels within 1 minute of placing the order",
+     "Nil — the order is not paid for"),
+    ("Accepted, prepared and picked up by the delivery partner",
+     "100% of the gross value, after service fee and other deductibles"),
+    ("Accepted but not picked up — MFR compliant, food marked ready",
+     "80% of the gross value, after service fee and other deductibles"),
+    ("Accepted but not picked up — MFR compliant, food not marked ready",
+     "40% of the net value (order value excluding tax)"),
+    ("Accepted but not picked up — MFR not compliant in the previous week",
+     "40% of the net value (order value excluding tax)"),
+    ("Cancelled before the restaurant accepted / confirmed the order",
+     "Nil — the restaurant is not eligible"),
+    ("Pre-packaged items cancelled before pickup",
+     "Nil — not eligible (the item can be sold again)"),
+]
 
 
 def cancel_category(order):
@@ -194,9 +230,8 @@ def cancel_category(order):
                      (only the cancellation charge, quoted exclusive of GST);
     - after_pickup : cancelled once the food had been picked up -> the supply
                      happened, so the full value is taxable and the GST is due;
-    - compensated : cancelled before pickup by the customer/Swiggy -> the
-                     restaurant is paid 80% of the order value and that is what
-                     is taxed (the un-compensated 20% is not a supply).
+    - compensated : cancelled before pickup by the customer/Swiggy -> paid at
+                     the policy rate (100% / 80% / 40% / nil) and taxed on it.
     """
     if str(order.get("Order Status") or "").strip().lower() != "cancelled":
         return ""
@@ -210,7 +245,7 @@ def cancel_category(order):
 
 
 def is_compensated_cancel(order):
-    """True when the restaurant is compensated for a pre-pickup cancellation."""
+    """True when the order was cancelled before pickup by the customer/Swiggy."""
     return cancel_category(order) == "compensated"
 
 
@@ -219,16 +254,108 @@ def is_after_pickup_cancel(order):
     return cancel_category(order) == "after_pickup"
 
 
+def _flag_yes(value):
+    return str(value or "").strip().lower() in ("yes", "y", "true", "1")
+
+
+def _flag_no(value):
+    return str(value or "").strip().lower() in ("no", "n", "false", "0")
+
+
+def cancellation_minutes(order):
+    """Minutes between placing and cancelling, from 'Cancellation time'.
+
+    The annexure stores this as a plain number of minutes (e.g. 52.25 or
+    4.6167); 'hh:mm:ss' text is accepted too. None when the column is blank.
+    """
+    raw = order.get("Cancellation time")
+    if raw is None or str(raw).strip() == "":
+        return None
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    text = str(raw).strip()
+    try:
+        if ":" in text:
+            parts = [float(part) for part in text.split(":")]
+            while len(parts) < 3:
+                parts.insert(0, 0.0)
+            return parts[0] * 60 + parts[1] + parts[2] / 60.0
+        return float(text.replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def order_compensation_rate(order):
+    """Share of the order value Swiggy pays under the cancellation policy."""
+    category = cancel_category(order)
+    if category == "merchant":
+        return CANCELLATION_COMPENSATION_NONE
+    if category == "after_pickup":
+        return CANCELLATION_COMPENSATION_PICKED_UP
+    if category != "compensated":
+        return CANCELLATION_COMPENSATION_PICKED_UP  # not cancelled - full value
+    minutes = cancellation_minutes(order)
+    if minutes is not None and 0 <= minutes < CANCELLATION_FREE_WINDOW_MINUTES:
+        return CANCELLATION_COMPENSATION_NONE
+    if _flag_yes(order.get("MFR Pressed?")) and not _flag_no(order.get("MFR Accurate?")):
+        return CANCELLATION_COMPENSATION_RATE
+    return CANCELLATION_COMPENSATION_NOT_READY
+
+
+def order_compensation_basis(order):
+    """The policy clause that produced this order's compensation rate."""
+    category = cancel_category(order)
+    if not category:
+        return ""
+    if category == "merchant":
+        return "Cancelled by the restaurant — no compensation, no supply"
+    if category == "after_pickup":
+        return "Cancelled after pickup — 100% of the value, the supply stands"
+    minutes = cancellation_minutes(order)
+    if minutes is not None and 0 <= minutes < CANCELLATION_FREE_WINDOW_MINUTES:
+        return "Cancelled within 1 minute of ordering — not paid"
+    if _flag_yes(order.get("MFR Pressed?")) and not _flag_no(order.get("MFR Accurate?")):
+        return "Food marked ready, MFR compliant — 80% of gross value"
+    if _flag_no(order.get("MFR Accurate?")):
+        return "MFR not compliant — 40% of net value"
+    return "Food not marked ready — 40% of net value"
+
+
+def order_policy_rule(order):
+    """1-based row of CANCELLATION_POLICY_ROWS that decided this order (0 = n/a)."""
+    category = cancel_category(order)
+    if category == "merchant":
+        return 0
+    if category == "after_pickup":
+        return 2
+    if category != "compensated":
+        return 0
+    minutes = cancellation_minutes(order)
+    if minutes is not None and 0 <= minutes < CANCELLATION_FREE_WINDOW_MINUTES:
+        return 1
+    if _flag_yes(order.get("MFR Pressed?")) and not _flag_no(order.get("MFR Accurate?")):
+        return 3
+    if _flag_no(order.get("MFR Accurate?")):
+        return 5
+    return 4
+
+
+def pct_text(rate):
+    """0.4 -> '40%' (keeps a half per cent readable, e.g. '2.5%')."""
+    return "{:g}%".format(round(rate * 100, 2))
+
+
 def order_billed_value(order):
     return r2(num(order.get("Net Bill Value (before taxes) [1+2-3]")))
 
 
 def order_reportable_value(order):
-    """Value on which GST is discharged: full value normally, 80% for a
-    compensated pre-pickup cancellation."""
+    """Value on which GST is discharged: the compensation the policy pays."""
     billed = order_billed_value(order)
-    if is_compensated_cancel(order):
-        return r2(billed * CANCELLATION_COMPENSATION_RATE)
+    if cancel_category(order) == "compensated":
+        return r2(billed * order_compensation_rate(order))
     return billed
 
 
@@ -1063,12 +1190,9 @@ def policy_facts(records, rollups, totals, gst_rate=None, period_label=None):
         "span": span_text(rollups[0]["start"], rollups[-1]["end"]),
         "gst_rate": gst_rate,
         "gst_rate_pct": "{:g}%".format(round(gst_rate * 100, 2)),
-        "comp_rate_pct": "{:g}%".format(round(CANCELLATION_COMPENSATION_RATE * 100, 2)),
-        "uncomp_rate_pct": "{:g}%".format(round((1 - CANCELLATION_COMPENSATION_RATE) * 100, 2)),
-        "comp_rate_pct": "{:g}%".format(round(CANCELLATION_COMPENSATION_RATE * 100, 2)),
-        "uncomp_rate_pct": "{:g}%".format(round((1 - CANCELLATION_COMPENSATION_RATE) * 100, 2)),
-        "comp_rate_pct": "{:g}%".format(round(CANCELLATION_COMPENSATION_RATE * 100, 2)),
-        "uncomp_rate_pct": "{:g}%".format(round((1 - CANCELLATION_COMPENSATION_RATE) * 100, 2)),
+        "comp_rates": sorted({order_compensation_rate(o) for o in compensated}),
+        "comp_rate_pct": " / ".join(pct_text(r) for r in sorted({order_compensation_rate(o) for o in compensated})) or "80%",
+        "uncomp_rate_pct": " / ".join(pct_text(1 - r) for r in sorted({order_compensation_rate(o) for o in compensated})) or "20%",
         "cgst_rate_pct": "{:g}%".format(round(gst_rate * 100 / 2, 2)),
         "sgst_rate_pct": "{:g}%".format(round(gst_rate * 100 / 2, 2)),
         "prepared_on": PREPARED_ON,
@@ -1098,7 +1222,11 @@ def policy_facts(records, rollups, totals, gst_rate=None, period_label=None):
             "sample_gst_collected": num(sample["GST Collected"]),
             "sample_comp": order_reportable_value(sample),
             "sample_gst_on_comp": r2(order_reportable_value(sample) * gst_rate),
-            "sample_comp_gross": r2(paid * CANCELLATION_COMPENSATION_RATE),
+            "sample_rate": order_compensation_rate(sample),
+            "sample_comp_pct": pct_text(order_compensation_rate(sample)),
+            "sample_uncomp_pct": pct_text(1 - order_compensation_rate(sample)),
+            "sample_basis": order_compensation_basis(sample),
+            "sample_comp_gross": r2(paid * order_compensation_rate(sample)),
             "sample_uncomp": order_compensation_deduction(sample),
             "sample_gst_uncomp": r2(order_compensation_deduction(sample) * gst_rate),
             "sample_deduction": r2(order_compensation_deduction(sample) * (1 + gst_rate)),
@@ -1260,7 +1388,7 @@ def build_consolidated(records, rollups, totals, path, facts=None):
         ("Period Summary", "One line per payout cycle — orders, sales, fees, taxes and net payout, with grand totals."),
         ("Payout Breakup", "The full Swiggy payout-breakup line structure (A to G) shown side by side for every cycle."),
         ("Delivered vs Cancelled", "How each cycle's net payout splits between delivered orders, cancelled orders and ads."),
-        ("Cancelled Orders", "The 80% cancellation-compensation policy and the GST/TDS effect of each cancelled order."),
+        ("Cancelled Orders", "The cancellation-compensation policy applied order by order, and the GST/TDS effect."),
         ("Order Level (All Periods)", "Every order from all annexures in one filterable table, tagged with its payout cycle."),
         ("Ads & Adjustments", "Restaurant-level growth investments / adjustments deducted outside order-level data."),
         ("Discounts", "Discount campaigns reported by Swiggy for each cycle."),
@@ -1576,52 +1704,79 @@ def build_consolidated(records, rollups, totals, path, facts=None):
     stamp(ws, "Every order row from all {} annexure(s) ({} orders). Cancelled-order rows are shaded amber. "
               "'Taxable value' = item total + packaging − restaurant-funded discounts (the full value billed to the customer). "
               "'GST-reportable value' is the same figure, except that an order cancelled before pickup by the customer/Swiggy "
-              "is reported at the {} compensation value — see the 'Cancelled Orders' sheet.".format(
-                  len(records), int(totals["orders_total"]), comp_pct))
+              "is reported at the compensation value the policy pays — see the 'Cancelled Orders' sheet.".format(
+                  len(records), int(totals["orders_total"])))
 
     # ---------------- Cancelled orders & compensation -------------------------
     ws = wb.create_sheet("Cancelled Orders")
-    r = write_title(ws, 1, "Cancelled orders — the 80% compensation policy",
-                    "Every rupee of a pre-pickup cancellation accounted for: value, GST and the deduction")
+    r = write_title(ws, 1, "Cancelled orders — the compensation policy applied",
+                    "Every rupee of a cancellation accounted for: the policy rate, the value, GST and the deduction")
     r += 1
     for line in [
-        "Swiggy's policy: \"Order cancelled before pickup — as per policy, you will be paid 80% less commissions as compensation.\"",
-        "The restaurant is taxed on the {} compensation, not on the full value the customer had paid, and the un-compensated "
-        "{} is deducted from the payout as a GST-inclusive amount.".format(comp_pct, uncomp_pct),
-        ("For order {} (net bill value ₹{:,.2f}), in the {} cycle — cancelled by {}:".format(
-            f["sample_id"], f["sample_billed"], f["sample_period"], f["sample_cancelled_by"])
-         if sample else "No compensated cancellation in the selected files:"),
-        ("        compensation  {} × {:,.2f} = {:,.2f}   + GST {} {:,.2f}  =  {:,.2f}  → credited "
-         "(commission is charged on this)".format(comp_pct, f["sample_billed"], f["sample_comp"],
-                                                 rate_pct, f["sample_gst_on_comp"], f["sample_comp_gross"])
-         if sample else "        (nothing to report for this selection)"),
-        ("        un-compensated {} × {:,.2f} = {:,.2f}  + GST {} {:,.2f}  =  {:,.2f}  → "
-         "'Complaint & Cancellation Charges [18+19]'".format(uncomp_pct, f["sample_billed"], f["sample_uncomp"],
-                                                              rate_pct, f["sample_gst_uncomp"], f["sample_deduction"])
-         if sample else ""),
-        "        " + "-" * 105,
-        ("        net bill value {:,.2f} + GST {:,.2f} = {:,.2f} paid by the customer = {:,.2f} + {:,.2f}".format(
-            f["sample_billed"], f["sample_gst_collected"], f["sample_paid"],
-            f["sample_comp_gross"], f["sample_deduction"]) if sample else ""),
+        "Swiggy pays a cancelled order at the rate its policy sets for that order — 100% when the food had been "
+        "picked up, 80% when it was marked ready, 40% when it was not, and nil within the first minute.",
+        "The restaurant is taxed on that compensation, not on the full value the customer had paid, and the "
+        "un-compensated balance is deducted from the payout as a GST-inclusive amount.",
+        "Rates applied in this selection: {} compensated order(s) at {}.".format(
+            len(f["compensated"]), comp_pct) if f["compensated"]
+        else "No compensated cancellation in the selected files.",
     ]:
         cell = ws.cell(r, 1, line)
-        cell.font = NORM if line.startswith("        ") else BOLD
-        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=10)
+        cell.font = BOLD
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=12)
+        ws.row_dimensions[r].height = 28
+        r += 1
+    r += 1
+
+    # ---- the policy, clause by clause -------------------------------------
+    ws.cell(r, 1, "The policy in full").font = SEC_FONT
+    r += 1
+    r = write_header(ws, r, ["Policy rule", "Compensation payable", "Orders in this selection"],
+                     [64, 60, 18])
+    rule_counts = {}
+    for rec in records:
+        for o in rec["orders"]:
+            rule = order_policy_rule(o)
+            if rule:
+                rule_counts[rule] = rule_counts.get(rule, 0) + 1
+    for i, (rule, payable) in enumerate(CANCELLATION_POLICY_ROWS, start=1):
+        used = rule_counts.get(i, 0)
+        vals = [rule, payable, used if used else "—"]
+        for j, v in enumerate(vals, start=1):
+            c = ws.cell(r, j, v)
+            c.font = BOLD if used else NORM
+            c.border = BOX
+            c.alignment = Alignment(wrap_text=True, vertical="top",
+                                    horizontal="center" if j == 3 else "left")
+            if used:
+                c.fill = GREEN_FILL
+        ws.row_dimensions[r].height = 24
+        r += 1
+    for note in [
+        "Rules 6 and 7 cannot be tested from the annexure: it carries no order-acceptance timestamp and no "
+        "pre-packaged flag. If either applies, the compensation — and the GST on it — would be nil for that order.",
+        "MFR compliance is read from the per-order 'MFR Accurate?' flag, the only compliance signal in the annexure.",
+    ]:
+        cell = ws.cell(r, 1, "•  " + note)
+        cell.font = Font(italic=True, color=GREY, size=9)
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=12)
+        ws.row_dimensions[r].height = 24
         r += 1
     r += 1
 
     # ---- A. compensated pre-pickup cancellations -------------------------
-    ws.cell(r, 1, "A.  Cancelled before pickup (not by the restaurant) — compensated at {}".format(
-        comp_pct)).font = SEC_FONT
+    ws.cell(r, 1, "A.  Cancelled before pickup (not by the restaurant) — paid at the policy rate").font = SEC_FONT
     r += 1
-    headers = ["Payout period", "Order ID", "Cancelled by", "Net bill value", "GST collected",
-               "Paid by customer", "Compensation 80% (pre-tax)", "GST @5% on compensation",
-               "Compensation received (incl. GST)", "Un-compensated 20% (pre-tax)",
-               "GST @5% on the un-compensated 20%",
+    headers = ["Payout period", "Order ID", "Cancelled by", "Cancellation time (min)", "Net bill value",
+               "GST collected", "Paid by customer", "Policy rate", "Compensation (pre-tax)",
+               "GST @5% on compensation", "Compensation received (incl. GST)",
+               "Un-compensated (pre-tax)", "GST @5% on the un-compensated portion",
                "Complaint & cancellation charges deducted (GST-inclusive)", "Per annexure",
                "Difference", "Check: compensation + deduction = paid by customer",
-               "TDS @0.1% on compensation", "TDS per annexure"]
-    widths = [16, 17, 12, 12, 11, 12, 14, 13, 15, 14, 15, 17, 12, 10, 15, 13, 12]
+               "TDS @0.1% on compensation", "TDS per annexure", "Policy basis"]
+    widths = [16, 17, 12, 12, 12, 11, 12, 9, 14, 13, 15, 14, 15, 17, 12, 10, 15, 13, 12, 52]
     r = write_header(ws, r, headers, widths)
     any_comp = False
     for rec in records:
@@ -1630,28 +1785,33 @@ def build_consolidated(records, rollups, totals, path, facts=None):
             billed = order_billed_value(o)
             gst_o = num(o["GST Collected"])
             paid = num(o["Total Customer Paid [4+5]"])
+            rate_o = order_compensation_rate(o)
             comp_pre = order_reportable_value(o)
-            gst_comp = r2(comp_pre * 0.05)
-            comp_gross = r2(paid * CANCELLATION_COMPENSATION_RATE)
+            gst_comp = r2(comp_pre * gst_rate)
+            comp_gross = r2(paid * rate_o)
             uncomp = order_compensation_deduction(o)
-            gst_uncomp = r2(uncomp * 0.05)
+            gst_uncomp = r2(uncomp * gst_rate)
             deduction = r2(uncomp + gst_uncomp)
             annexure_ccc = num(o["Complaint & Cancellation Charges [18+19]"])
-            vals = [rec["label"], str(o["Order ID"]), str(o["Cancelled By?"] or "").title(), billed, gst_o,
-                    paid, comp_pre, gst_comp, comp_gross, uncomp, gst_uncomp, deduction, annexure_ccc,
+            minutes = cancellation_minutes(o)
+            vals = [rec["label"], str(o["Order ID"]), str(o["Cancelled By?"] or "").title(),
+                    round(minutes, 2) if minutes is not None else "",
+                    billed, gst_o, paid, pct_text(rate_o), comp_pre, gst_comp, comp_gross, uncomp,
+                    gst_uncomp, deduction, annexure_ccc,
                     r2(deduction - annexure_ccc), r2(comp_gross + deduction),
-                    r2(comp_pre * 0.001), num(o["TDS"])]
+                    r2(comp_pre * TDS_RATE), num(o["TDS"]), order_compensation_basis(o)]
             for j, v in enumerate(vals, start=1):
                 c = ws.cell(r, j, v)
                 c.font = NORM
                 c.border = BOX
-                if j >= 4 and j not in (15,):
+                c.alignment = Alignment(vertical="top", wrap_text=(j == 20))
+                if j in (5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19):
                     c.number_format = MONEY
-                if j == 15:
-                    c.number_format = MONEY
-                if j == 12:
+                if j == 8:
+                    c.alignment = Alignment(horizontal="center", vertical="top")
+                if j == 14:
                     c.fill = INFO_FILL
-            ws.row_dimensions[r].height = 26
+            ws.row_dimensions[r].height = 30
             r += 1
     if not any_comp:
         ws.cell(r, 2, "No compensated cancellations in the period").font = NORM
@@ -1704,7 +1864,7 @@ def build_consolidated(records, rollups, totals, path, facts=None):
                         num(o["GST Collected"]), num(o["GST Deduction [Sec 9(5)]"]), num(o["TDS"]),
                         num(o["Net Payout for Order (after taxes)"]),
                         "The order had already been picked up when it was cancelled, so the restaurant keeps the "
-                        "full value and the tax on it — the 80% pre-pickup compensation does not apply"]
+                        "full value and the tax on it — the pre-pickup rates do not apply"]
                 for j, v in enumerate(vals, start=1):
                     c = ws.cell(r, j, v)
                     c.font = NORM
@@ -1718,8 +1878,8 @@ def build_consolidated(records, rollups, totals, path, facts=None):
         for note in [
             "The annexure marks these orders 'cancelled' but shows them as picked up, and discharges the full 5% GST "
             "on the order value — the supply took place, so nothing is adjusted.",
-            "This is different from a cancellation before pickup (compensated at 80%) and from a restaurant "
-            "cancellation (no supply at all).",
+            "This is different from a cancellation before pickup (paid at the policy rate — 80% or 40%) and from "
+            "a restaurant cancellation (no supply at all).",
         ]:
             cell = ws.cell(r, 1, "•  " + note)
             cell.font = NORM
@@ -1745,14 +1905,14 @@ def build_consolidated(records, rollups, totals, path, facts=None):
          "What the customer actually paid"),
         ("Commission charged on", f["sample_commission_on"] if sample else 0.0,
          "{} × ₹{:,.2f} — commission is charged on the compensation, not the full order".format(
-             comp_pct, f["sample_paid"]) if sample else ""),
+             f["sample_comp_pct"], f["sample_paid"]) if sample else ""),
         ("GST Deduction", f["sample_gst_on_comp"] if sample else 0.0,
          "{} × ₹{:,.2f} — tax discharged u/s 9(5) on the compensation value only".format(
              rate_pct, f["sample_comp"]) if sample else ""),
         ("Customer Cancellations / Complaint & Cancellation Charges [18+19]",
          f["sample_deduction"] if sample else 0.0,
          "Un-compensated {} (₹{:,.2f}) + GST @{} on it (₹{:,.2f}) — a GST-inclusive deduction".format(
-             uncomp_pct, f["sample_uncomp"], rate_pct, f["sample_gst_uncomp"]) if sample else ""),
+             f["sample_uncomp_pct"], f["sample_uncomp"], rate_pct, f["sample_gst_uncomp"]) if sample else ""),
         ("TDS", f["sample_tds"] if sample else 0.0,
          "0.1% × ₹{:,.2f} — TDS on the compensation value only".format(f["sample_comp"]) if sample else ""),
     ]
@@ -1777,16 +1937,16 @@ def build_consolidated(records, rollups, totals, path, facts=None):
     rounding_month = r2(totals["gst_collected"] - abs(totals["ol_gst_9_5"]) - adj_month * 0.05)
     for label, amount, remark in [
         ("Billed value of all orders", billed_month, "Full value shown to customers"),
-        ("Less: un-compensated {} of the cancelled order (pre-tax)".format(uncomp_pct), -adj_month,
-         "Value is not a supply because the restaurant was compensated at {} of the order value".format(comp_pct)),
+        ("Less: un-compensated value of the cancelled order(s) (pre-tax)", -adj_month,
+         "Only the compensation is a supply; the balance is not, so it is removed from the taxable value"),
         ("GST-reportable value", rep_month, "Value on which the {} GST is discharged u/s 9(5)".format(rate_pct)),
         ("GST discharged by Swiggy", abs(totals["ol_gst_9_5"]), "= 5% × the reportable value — agrees to the paisa"),
         ("GST collected from customers on the full billed value", totals["gst_collected"],
          "{} × ₹{:,.2f}".format(rate_pct, billed_month)),
-        ("Less: GST on the un-compensated {}, deducted inside the ₹{:,.2f} cancellation charge".format(
-            uncomp_pct, r2(adj_month * (1 + gst_rate))), r2(-adj_month * gst_rate),
-         "This GST is not payable (the balance {0} is not a supply) and is deducted from the payout "
-         "along with the value".format(uncomp_pct)),
+        ("Less: GST on the un-compensated value, deducted inside the ₹{:,.2f} cancellation charge".format(
+            r2(adj_month * (1 + gst_rate))), r2(-adj_month * gst_rate),
+         "This GST is not payable (the un-compensated balance is not a supply) and is deducted from the "
+         "payout along with the value"),
         ("Less: paise rounding inside the annexures", -rounding_month,
          "Each order's GST is rounded to the nearest paisa"),
         ("GST discharged by Swiggy — after the two adjustments above", abs(totals["ol_gst_9_5"]),
@@ -1807,10 +1967,12 @@ def build_consolidated(records, rollups, totals, path, facts=None):
                 ws.cell(r, j).fill = GREEN_FILL
         ws.row_dimensions[r].height = 28
         r += 1
-    stamp(ws, "Policy basis: Swiggy compensates a pre-pickup cancellation (not caused by the restaurant) at {} of the order "
-              "value; GST u/s 9(5) and TDS u/s 194-O are computed on that compensation value, and the un-compensated {} is "
-              "deducted inclusive of its {} GST. Verified order by order against the annexures.".format(
-                  comp_pct, uncomp_pct, rate_pct))
+    stamp(ws, "Policy basis: a cancellation not caused by the restaurant is paid at 100% of the value once picked up, at "
+              "80% when the food was marked ready, at 40% when it was not (or the outlet was not MFR compliant), and nil "
+              "within one minute of ordering. GST u/s 9(5) and TDS u/s 194-O are computed on that compensation value; the "
+              "un-compensated balance, with its {} GST, is deducted from the payout. Rates in this selection: {} "
+              "(un-compensated {}). Verified order by order against the annexures.".format(
+                  rate_pct, comp_pct, uncomp_pct))
 
     # ---------------- Ads & Adjustments -------------------------------------
     ws = wb.create_sheet("Ads & Adjustments")
@@ -2011,7 +2173,8 @@ def build_consolidated(records, rollups, totals, path, facts=None):
             billed = order_billed_value(o)
             paid = num(o["Total Customer Paid [4+5]"])
             comp_pre = order_reportable_value(o)
-            comp_gross = r2(paid * CANCELLATION_COMPENSATION_RATE)
+            rate_o = order_compensation_rate(o)
+            comp_gross = r2(paid * rate_o)
             uncomp = order_compensation_deduction(o)
             deduction = r2(uncomp * 1.05)
             tag = "{} · {}".format(rec["label"], str(o["Order ID"]))
@@ -2021,12 +2184,13 @@ def build_consolidated(records, rollups, totals, path, facts=None):
             checks.append(("Compensation + un-compensated value = net bill value",
                            tag, billed, r2(comp_pre + uncomp), r2(comp_pre + uncomp - billed),
                            _st(comp_pre + uncomp, billed)))
-            checks.append(("Complaint & cancellation charges = un-compensated {} + {} GST "
-                           "(₹{:,.2f} × {:.2f})".format(uncomp_pct, rate_pct, uncomp, 1 + gst_rate), tag,
+            checks.append(("Complaint & cancellation charges = un-compensated value + {} GST "
+                           "(₹{:,.2f} × {:.2f}, policy rate {})".format(rate_pct, uncomp, 1 + gst_rate,
+                                                                       pct_text(rate_o)), tag,
                            num(o["Complaint & Cancellation Charges [18+19]"]), deduction,
                            r2(deduction - num(o["Complaint & Cancellation Charges [18+19]"])),
                            _st(deduction, num(o["Complaint & Cancellation Charges [18+19]"]))))
-            checks.append(("GST collected = GST discharged + GST on the un-compensated {}".format(uncomp_pct),
+            checks.append(("GST collected = GST discharged + GST on the un-compensated value",
                            tag, num(o["GST Collected"]),
                            r2(num(o["GST Deduction [Sec 9(5)]"]) + uncomp * gst_rate),
                            r2(num(o["GST Collected"]) - num(o["GST Deduction [Sec 9(5)]"]) - uncomp * gst_rate),
@@ -2045,8 +2209,8 @@ def build_consolidated(records, rollups, totals, path, facts=None):
             checks.append(("Order cancelled after pickup: the supply stands, so GST is discharged on the full value",
                            "{} · {}".format(rec["label"], str(o["Order ID"])), expected, actual,
                            r2(actual - expected), _st(actual, expected, tol=0.02)))
-    checks.append(("Month: complaint & cancellation charges (payout line C) = un-compensated {} + {} GST".format(
-                       uncomp_pct, rate_pct),
+    checks.append(("Month: complaint & cancellation charges (payout line C) = un-compensated value + {} GST".format(
+                       rate_pct),
                    f["period_label"], r2(totals["ol_compensation_deduction"] * (1 + gst_rate)),
                    abs(totals["complaints_cancel"]),
                    r2(abs(totals["complaints_cancel"]) - totals["ol_compensation_deduction"] * (1 + gst_rate)),
@@ -2313,12 +2477,14 @@ def build_gst_working(records, rollups, totals, path, facts=None):
         "Every figure is taken from the Swiggy annexures for the {} payout cycle(s) covering {}, so the whole period "
         "is represented by one GST return period.".format(f["files_word"], f["span"]),
         "Taxable value = item total + packaging charges − restaurant-funded discounts. This is the value billed to the customer.",
-        ("Where an order is cancelled before pickup and the cancellation is not on the restaurant, Swiggy compensates the "
-         "restaurant at {comp} of the order value; GST u/s 9(5) and TDS u/s 194-O are then computed on that {comp} value, "
-         "not on the full billed value. {period} has {n} such order(s) (order {oid}), which reduces the GST-reportable "
-         "value by ₹{adj:,.2f} and fully explains the difference between the GST billed to customers and the GST discharged "
-         "by Swiggy.".format(comp=comp_pct, period=period_label, n=len(f["compensated"]),
-                             oid=f.get("sample_id", "n/a"), adj=compensation_adj)
+        ("Where an order is cancelled before pickup and the cancellation is not on the restaurant, Swiggy pays the policy "
+         "rate for that order — 100% of the value if it had been picked up, 80% if the food was marked ready, 40% if it "
+         "was not (or the outlet was not MFR compliant) and nil within a minute of ordering. GST u/s 9(5) and TDS u/s "
+         "194-O are then computed on the compensation actually paid, not on the full billed value. {period} has {n} such "
+         "order(s) (order {oid}), at {comp}, which reduces the GST-reportable value by ₹{adj:,.2f} and fully explains the "
+         "difference between the GST billed to customers and the GST discharged by Swiggy.".format(
+             comp=comp_pct, period=period_label, n=len(f["compensated"]),
+             oid=f.get("sample_id", "n/a"), adj=compensation_adj)
          if f["compensated"] else
          "No pre-pickup cancellation was compensated in this period, so the GST-reportable value equals the billed value."),
         "Under Section 9(5) the ECO is treated as the supplier for these orders. Two reporting views are therefore shown — "
@@ -2369,8 +2535,8 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     if f["compensated"]:
         cancelled_remark = "{} order(s) cancelled before pickup by {} — {}{}".format(
             len(f["compensated"]), f.get("sample_cancelled_by", "Swiggy"), f.get("sample_id", ""),
-            f", cancelled in the {f['sample_period']} cycle" if sample else
-            "; no GST is discharged on them (compensation at {})".format(comp_pct))
+            ", cancelled in the {} cycle; paid at {} of the order value".format(
+                f["sample_period"], comp_pct) if sample else "")
     elif int(totals["orders_cancelled"]):
         parts = []
         if f["merchant_cancels"]:
@@ -2384,12 +2550,12 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     else:
         cancelled_remark = "No cancelled orders in this period"
     snap("        Cancelled orders (billed value)", totals["ol_taxable_cancelled"], cancelled_remark)
-    snap("    Less: un-compensated {} of the cancelled order".format(uncomp_pct), -compensation_adj,
-         ("Swiggy's policy pays the restaurant {comp} of the order value as compensation for a pre-pickup "
-          "cancellation, so GST is discharged on ₹{compv:,.2f} ({comp} × ₹{billed:,.2f}), not on "
-          "₹{billed:,.2f} — the {uncomp} not compensated is ₹{adj:,.2f}".format(
-              comp=comp_pct, compv=f.get("sample_comp", 0.0), billed=f.get("sample_billed", 0.0),
-              uncomp=uncomp_pct, adj=compensation_adj)
+    snap("    Less: un-compensated value of the cancelled order(s)", -compensation_adj,
+         ("The policy pays the restaurant {comp} of this order's value ({rate} × ₹{billed:,.2f} = "
+          "₹{compv:,.2f}), so GST is discharged on ₹{compv:,.2f}, not on ₹{billed:,.2f} — the "
+          "{uncomp} not compensated is ₹{adj:,.2f}".format(
+              comp=comp_pct, rate=f.get("sample_comp_pct", ""), compv=f.get("sample_comp", 0.0),
+              billed=f.get("sample_billed", 0.0), uncomp=uncomp_pct, adj=compensation_adj)
           if sample else "No compensated pre-pickup cancellation in this period"), fill=INFO_FILL)
     snap("B.  GST-reportable value (value on which GST was discharged)", reportable,
          "= ₹{:,.2f} billed − ₹{:,.2f} cancellation adjustment".format(taxable, compensation_adj), bold=True)
@@ -2402,14 +2568,14 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     snap("C.  GST discharged by Swiggy under Section 9(5)", gst_retained,
          "Retained by Swiggy from the payouts and deposited with the Government on your behalf", bold=True)
     snap("        GST collected from customers on the full billed value (memo)", gst_collected,
-         "Fully accounted for: ₹{:,.2f} discharged u/s 9(5) + ₹{:,.2f} GST on the un-compensated {} (deducted "
+         "Fully accounted for: ₹{:,.2f} discharged u/s 9(5) + ₹{:,.2f} GST on the un-compensated value (deducted "
          "inside the ₹{:,.2f} cancellation charge) + ₹{:,.2f} paise rounding".format(
-             gst_retained, r2(compensation_adj * rate), uncomp_pct,
+             gst_retained, r2(compensation_adj * rate),
              r2(compensation_adj * (1 + rate)), rounding_diff))
     snap("        Complaint & cancellation charges deducted (line C)", r2(compensation_adj * (1 + rate)),
-         "= un-compensated {} of the cancelled order (₹{:,.2f}) + GST {} on it (₹{:,.2f}) — the deduction is "
-         "GST-inclusive".format(uncomp_pct, compensation_adj, rate_pct, r2(compensation_adj * rate)))
-    snap("        GST on the un-compensated {} — not payable".format(uncomp_pct), r2(compensation_adj * rate),
+         "= un-compensated value (₹{:,.2f}) + GST {} on it (₹{:,.2f}) — the deduction is GST-inclusive".format(
+             compensation_adj, rate_pct, r2(compensation_adj * rate)))
+    snap("        GST on the un-compensated value — not payable", r2(compensation_adj * rate),
          "₹{:,.2f} × {}; not a supply, so the tax is not payable and comes back through the cancellation "
          "deduction".format(compensation_adj, rate_pct))
     r += 1
@@ -2420,7 +2586,7 @@ def build_gst_working(records, rollups, totals, path, facts=None):
          "Swiggy's consideration for the services it provides to you")
     snap("        TCS under Section 52", 0.0, "Not applicable to Section 9(5) supplies — Circular 167/23/2021-GST")
     snap("        TDS under Section 194-O (income tax)", tds_total,
-         "Deducted at 0.1% of the supply value (on the 80% compensation value for the cancelled order); "
+         "Deducted at 0.1% of the supply value (on the compensation paid for a cancelled order); "
          "claim credit in Form 26AS / AIS — not a GST item")
     snap("        Gross amount collected from customers", totals["cust_paid"], "Total customer paid across all orders")
     snap("        Net payouts credited by Swiggy", totals["net_payout"],
@@ -2472,9 +2638,9 @@ def build_gst_working(records, rollups, totals, path, facts=None):
         c.border = BOX
         c.number_format = NUM if j == 2 else (MONEY if j >= 3 else 'General')
     ws.freeze_panes = "B2"
-    stamp(ws, "The whole month of September 2026 falls in one GST return period; the five cycles are payout cycles, not tax periods. "
-              "'Cancellation adjustment' is the un-compensated 20% of an order cancelled before pickup — GST is discharged on the "
-              "80% compensation value, not on the full billed value.")
+    stamp(ws, "The whole month falls in one GST return period; the cycles are payout cycles, not tax periods. "
+              "'Cancellation adjustment' is the un-compensated part of an order cancelled before pickup — GST is discharged "
+              "on the compensation the policy pays (rate {}), not on the full billed value.".format(comp_pct))
 
     # ---------------- GSTR-1 Working ----------------------------------------
     ws = wb.create_sheet("GSTR-1 Working")
@@ -2501,10 +2667,13 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     # derivation of the value reportable for the Swiggy supplies
     for label, amount, remark in [
         ("        Value billed to customers on all orders", taxable, "Order Level sheets — full value"),
-        ("        Less: un-compensated {} on the pre-pickup cancellation".format(uncomp_pct), -compensation_adj,
-         ("Order {oid}: {comp} compensation policy (₹{billed:,.2f} × {uncomp})".format(
-             oid=f.get("sample_id", "n/a"), comp=comp_pct, billed=f.get("sample_billed", 0.0),
-             uncomp=uncomp_pct) if sample else "No compensated cancellation in this period")),
+        ("        Less: un-compensated value on the pre-pickup cancellation", -compensation_adj,
+         ("Order {oid}: paid at {comp} of the order value under the policy ({basis}), so ₹{billed:,.2f} × {uncomp} "
+          "is not a supply".format(
+              oid=f.get("sample_id", "n/a"), comp=f.get("sample_comp_pct", comp_pct),
+              basis=f.get("sample_basis", ""), billed=f.get("sample_billed", 0.0),
+              uncomp=f.get("sample_uncomp_pct", uncomp_pct)) if sample
+          else "No compensated cancellation in this period")),
         ("        Value reportable for the Swiggy supplies", reportable,
          "= billed value − cancellation adjustment"),
     ]:
@@ -2572,10 +2741,10 @@ def build_gst_working(records, rollups, totals, path, facts=None):
         "Under Section 9(5) the ECO is the deemed supplier and pays the tax — the value is still disclosed by you, "
         "but no tax is payable by you on it.",
         "Trade/coupon discounts funded by the restaurant are netted off in the taxable value, consistent with the annexure.",
-        "An order cancelled before pickup (not caused by the restaurant) is compensated at 80% of the order value; "
-        "GST is discharged on that compensation value, so ₹{:,.2f} of billed value is not reportable for GST "
-        "({} of the billed value). An order cancelled by the restaurant has no supply and no GST.".format(
-            compensation_adj, uncomp_pct),
+        "An order cancelled before pickup (not caused by the restaurant) is paid at the policy rate — 80% when the "
+        "food was marked ready, 40% when it was not; GST is discharged on the compensation, so ₹{:,.2f} of billed "
+        "value is not reportable for GST. An order cancelled by the restaurant has no supply and no GST.".format(
+            compensation_adj),
     ]:
         cell = ws.cell(r, 1, "•  " + note)
         cell.font = NORM
@@ -2616,9 +2785,10 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     r += 1
     for label, amount, remark in [
         ("Table 3.1.1(ii) value billed to customers", taxable, "Full value of all orders as per the annexures"),
-        ("Less: un-compensated {} of the pre-pickup cancellation".format(uncomp_pct), -compensation_adj,
-         ("Order {} — {} compensation policy, so GST is discharged on {} of the order value".format(
-             f.get("sample_id", "n/a"), comp_pct, comp_pct) if sample
+        ("Less: un-compensated value of the pre-pickup cancellation", -compensation_adj,
+         ("Order {} — paid at {} of the order value under the policy ({})".format(
+             f.get("sample_id", "n/a"), f.get("sample_comp_pct", comp_pct),
+             f.get("sample_basis", "")) if sample
           else "No compensated cancellation in this period")),
         ("Value reportable in Table 3.1.1(ii)", reportable,
          "₹{:,.2f} × {} = ₹{:,.2f}, which is exactly the tax Swiggy discharged".format(
@@ -2715,12 +2885,14 @@ def build_gst_working(records, rollups, totals, path, facts=None):
                     "Swiggy retains the tax from the payout and deposits it on the restaurant's behalf")
     r += 1
     for line in [
-        ("A pre-pickup cancellation not caused by the restaurant is compensated at {comp} of the order value, so "
-         "GST u/s 9(5) is discharged on the compensation value: ₹{billed:,.2f} × {comp} = ₹{compv:,.2f} × {rate} = "
-         "₹{gst:,.2f} for order {oid}. The un-compensated {uncomp} (₹{uncompv:,.2f}) is not a supply and carries "
-         "no GST.".format(comp=comp_pct, billed=f.get("sample_billed", 0.0), compv=f.get("sample_comp", 0.0),
-                          rate=rate_pct, gst=f.get("sample_gst_on_comp", 0.0), oid=f.get("sample_id", "n/a"),
-                          uncomp=uncomp_pct, uncompv=compensation_adj)
+        ("A pre-pickup cancellation not caused by the restaurant is paid at the policy rate for that order, so "
+         "GST u/s 9(5) is discharged on the compensation: ₹{billed:,.2f} × {rate_o} = ₹{compv:,.2f} × {rate} = "
+         "₹{gst:,.2f} for order {oid} ({basis}). The un-compensated {uncomp} (₹{uncompv:,.2f}) is not a supply and "
+         "carries no GST.".format(rate_o=f.get("sample_comp_pct", comp_pct), billed=f.get("sample_billed", 0.0),
+                                  compv=f.get("sample_comp", 0.0), rate=rate_pct,
+                                  gst=f.get("sample_gst_on_comp", 0.0), oid=f.get("sample_id", "n/a"),
+                                  basis=f.get("sample_basis", ""), uncomp=uncomp_pct,
+                                  uncompv=compensation_adj)
          if sample else
          "No pre-pickup cancellation was compensated in this period, so the GST billed equals the GST discharged."),
     ]:
@@ -2732,7 +2904,7 @@ def build_gst_working(records, rollups, totals, path, facts=None):
         r += 1
     r += 1
     r = write_header(ws, r, ["Payout period", "Billed value", "Cancellation adjustment (value)",
-                             "GST on the un-compensated 20%", "Complaint & cancellation charges deducted",
+                             "GST on the un-compensated value", "Complaint & cancellation charges deducted",
                              "GST on reportable value", "GST discharged by Swiggy",
                              "Remark"], [18, 14, 15, 15, 16, 15, 16, 40])
     for pr in rollups:
@@ -2767,16 +2939,16 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     for label, amount, remark in [
         ("GST collected from customers on the billed value", gst_collected,
          "5% charged on the full value of every order, as shown to the customer"),
-        ("Less: GST on the un-compensated {} of the cancelled order".format(uncomp_pct),
+        ("Less: GST on the un-compensated value of the cancelled order",
          r2(-compensation_adj * rate),
          "₹{:,.2f} × {} = ₹{:,.2f}. This GST is not payable (the {uncomp} is not a supply) and is deducted from "
          "the payout inside the ₹{:,.2f} 'Complaint & Cancellation Charges' amount".format(
              compensation_adj, rate_pct, r2(compensation_adj * rate), uncomp=uncomp_pct,
              ) if False else
-         "Order {} — ₹{:,.2f} × {} = ₹{:,.2f}. This GST is not payable (the {} is not a supply) and is deducted "
-         "from the payout inside the ₹{:,.2f} 'Complaint & Cancellation Charges' amount".format(
+         "Order {} — ₹{:,.2f} × {} = ₹{:,.2f}. This GST is not payable (the un-compensated value is not a supply) "
+         "and is deducted from the payout inside the ₹{:,.2f} 'Complaint & Cancellation Charges' amount".format(
              f.get("sample_id", "n/a"), compensation_adj, rate_pct, r2(compensation_adj * rate),
-             uncomp_pct, r2(compensation_adj * (1 + rate)))),
+             r2(compensation_adj * (1 + rate)))),
         ("Less: paise rounding on the individual orders", -rounding_diff,
          "Each order's GST is rounded to the nearest paisa in the annexure (about ₹0.01 × {} orders)".format(
              max(0, int(round(abs(rounding_diff) / 0.01))) or 1)),
@@ -2810,9 +2982,11 @@ def build_gst_working(records, rollups, totals, path, facts=None):
             if abs(gcol - gret) > 0.005:
                 status = str(o["Order Status"])
                 if status.lower() == "cancelled" and is_compensated_cancel(o):
-                    remark = ("Cancelled by {} before pickup — compensated at 80% of the order value; GST "
-                              "discharged on ₹{:,.2f} (the compensation value), not on the billed ₹{:,.2f}".format(
+                    remark = ("Cancelled by {} before pickup — paid at {} under the policy ({}); GST "
+                              "discharged on ₹{:,.2f} (the compensation), not on the billed ₹{:,.2f}".format(
                                   str(o["Cancelled By?"] or "").title(),
+                                  pct_text(order_compensation_rate(o)),
+                                  order_compensation_basis(o),
                                   order_reportable_value(o), order_billed_value(o)))
                 elif status.lower() == "cancelled":
                     remark = ("Cancelled by {} — no supply and no GST discharged; only the restaurant "
@@ -2835,10 +3009,10 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     r += 1
     for note in [
         "Swiggy collects 5% GST from the customer and retains it from the payout — the restaurant does not pay this tax again.",
-        "On a pre-pickup cancellation the tax is discharged on the {} compensation value, not on the full value the "
-        "customer paid; that is the single reason the GST discharged is ₹{:,.2f} lower than the GST billed in this "
-        "period. The remaining ₹{:,.2f} is paise rounding inside the annexures.".format(
-            comp_pct, r2(compensation_adj * rate), rounding_diff),
+        "On a pre-pickup cancellation the tax is discharged on the compensation the policy pays, not on the full "
+        "value the customer paid; that is the single reason the GST discharged is ₹{:,.2f} lower than the GST billed "
+        "in this period. The remaining ₹{:,.2f} is paise rounding inside the annexures.".format(
+            r2(compensation_adj * rate), rounding_diff),
         "Because the timing of the retained amount follows the payout cycle (not necessarily the order date), use the "
         "annexure cycle as the basis for the monthly reconciliation and keep this working as supporting evidence.",
     ]:
@@ -2889,8 +3063,8 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     for pr in rollups:
         basis = pr["ol_reportable"]
         tds_rate = (pr["ol_tds"] / basis) if basis else 0
-        remark = ("Compensated-cancellation effect included: TDS is deducted on the {} compensation value, "
-                  "not on the billed value".format(comp_pct)
+        remark = ("Compensated-cancellation effect included: TDS is deducted on the compensation paid, "
+                  "not on the billed value"
                   if abs(pr["ol_compensation_deduction"]) > 0.01 else "Credit available in Form 26AS / AIS")
         for j, v in enumerate([pr["label"], basis, pr["ol_tds"], tds_rate, remark], start=1):
             c = ws.cell(r, j, v)
@@ -2915,11 +3089,10 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     r += 2
     for note in [
         ("TDS is deducted at 0.1% of the supply value net of taxes. On a compensated pre-pickup cancellation that "
-         "value is {} of the order (₹{:,.2f} for order {}, giving TDS of ₹{:,.2f} instead of ₹{:,.2f}) — the "
-         "annexure agrees with this basis.".format(comp_pct, f.get("sample_comp", 0.0), f.get("sample_id", "n/a"),
-                                                   f.get("sample_tds", 0.0),
-                                                   r2(f.get("sample_comp", 0.0) / CANCELLATION_COMPENSATION_RATE
-                                                      * TDS_RATE)) if sample
+         "value is the compensation, not the billed amount (₹{:,.2f} for order {} at {}, giving TDS of ₹{:,.2f} "
+         "instead of ₹{:,.2f}) — the annexure agrees with this basis.".format(
+             f.get("sample_comp", 0.0), f.get("sample_id", "n/a"), f.get("sample_comp_pct", comp_pct),
+             f.get("sample_tds", 0.0), r2(f.get("sample_billed", 0.0) * TDS_RATE)) if sample
          else "TDS is deducted at 0.1% of the supply value net of taxes."),
         "Verify the rate applied by Swiggy against your PAN status on the TRACES portal.",
         "TDS is an income-tax credit, not a GST item; it must not be treated as a tax cost in the GST working.",
@@ -2996,9 +3169,10 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = "A1:R{}".format(r - 1)
     stamp(ws, "'Taxable value billed' = item total + packaging − restaurant-funded discounts (full value shown to the "
-              "customer). 'GST-reportable value' is {} of that for an order cancelled before pickup by the "
-              "customer/Swiggy (compensation policy), and equal to the billed value otherwise. CGST/SGST is a 50:50 "
-              "split of the tax on the reportable value. Cancelled-order rows are shaded amber.".format(comp_pct))
+              "customer). 'GST-reportable value' is the compensation the policy pays for an order cancelled before "
+              "pickup by the customer/Swiggy ({} in this selection), and equal to the billed value otherwise. "
+              "CGST/SGST is a 50:50 split of the tax on the reportable value. Cancelled-order rows are shaded "
+              "amber.".format(comp_pct))
 
     # ---------------- Checks & Caveats ---------------------------------------
     ws = wb.create_sheet("Checks & Caveats")
@@ -3011,7 +3185,7 @@ def build_gst_working(records, rollups, totals, path, facts=None):
         ("Taxable value agrees with the Order Level sheets", taxable, totals["ol_taxable"], 0.0, "OK"),
         ("GST discharged = {} of the compensation-adjusted reportable value".format(rate_pct),
          gst_reportable, gst_retained, r2(gst_retained - gst_reportable), "OK"),
-        ("GST billed = GST discharged + GST on the un-compensated {} + rounding".format(uncomp_pct),
+        ("GST billed = GST discharged + GST on the un-compensated value + rounding",
          gst_collected, r2(gst_retained + compensation_adj * rate + rounding_diff),
          r2(gst_collected - gst_retained - compensation_adj * rate - rounding_diff), "OK"),
         ("Delivered + cancelled taxable value = total taxable value",
@@ -3034,11 +3208,8 @@ def build_gst_working(records, rollups, totals, path, facts=None):
     ]
     if sample:
         checks.insert(1, ("Compensation + un-compensated value = net bill value (order {})".format(
-            f.get("sample_id", "")), r2(f["sample_billed"] * CANCELLATION_COMPENSATION_RATE) +
-            r2(f["sample_billed"] * (1 - CANCELLATION_COMPENSATION_RATE)),
-            f["sample_billed"],
-            r2(f["sample_billed"] * CANCELLATION_COMPENSATION_RATE +
-               f["sample_billed"] * (1 - CANCELLATION_COMPENSATION_RATE) - f["sample_billed"]), "OK"))
+            f.get("sample_id", "")), r2(f["sample_comp"] + f["sample_uncomp"]),
+            f["sample_billed"], r2(f["sample_comp"] + f["sample_uncomp"] - f["sample_billed"]), "OK"))
     for i, chk in enumerate(checks, start=1):
         name, expected, actual, diff, status = chk
         for j, v in enumerate([i, name, expected, actual, diff, status], start=1):
@@ -3070,12 +3241,13 @@ def build_gst_working(records, rollups, totals, path, facts=None):
         "The annexures do not contain your direct (dine-in / takeaway / own-delivery) sales — add them from your POS "
         "to complete GSTR-1 Table 7 and GSTR-3B Table 3.1(a).",
         "GST billed to customers exceeded the GST discharged by ₹{:,.2f}. This is fully explained: ₹{:,.2f} is the "
-        "cancellation-compensation policy (order {} was cancelled before pickup and compensated at {}, so tax was "
-        "discharged on ₹{:,.2f} rather than ₹{:,.2f}) and ₹{:,.2f} is paise rounding. No credit note is required — "
+        "cancellation-compensation policy (order {} was cancelled before pickup and paid at {} of its value, so tax "
+        "was discharged on ₹{:,.2f} rather than ₹{:,.2f}) and ₹{:,.2f} is paise rounding. No credit note is required — "
         "confirm that the customer's invoice for that order is also adjusted, or keep this working as the explanation "
         "for the difference.".format(
-            r2(gst_collected - gst_retained), r2(compensation_adj * rate), f.get("sample_id", "n/a"), comp_pct,
-            f.get("sample_comp", 0.0), f.get("sample_billed", 0.0), rounding_diff),
+            r2(gst_collected - gst_retained), r2(compensation_adj * rate), f.get("sample_id", "n/a"),
+            f.get("sample_comp_pct", comp_pct), f.get("sample_comp", 0.0), f.get("sample_billed", 0.0),
+            rounding_diff),
         "ITC of ₹{:,.2f} charged by Swiggy on its service fee is not claimable at the {} restaurant rate; keep the "
         "annexures as evidence if the department asks why no ITC was taken.".format(gst_on_fees, rate_pct),
         "TDS of ₹{:,.2f} under Section 194-O must be reconciled with Form 26AS / AIS and claimed in the income-tax return.".format(tds_total),
@@ -3344,6 +3516,90 @@ def choose_files_interactive(folder, skip=None):
         return chosen, folder
 
 
+def generate_reports(paths, outdir, gst_rate=None, write_csv=True, on_group=None):
+    """Read the annexures and write both workbooks, one folder per outlet.
+
+    Shared by the command line and the browser file picker. Returns a plain
+    dict so either front end can present the outcome without re-reading:
+
+        {"files_read", "orders", "skipped", "outdir", "index",
+         "groups": [{"label", "restaurant", "rest_id", "gstin", "period",
+                     "span", "orders", "billed", "reportable", "net_payout",
+                     "rate_pct", "channels", "path", "outputs", "error"}],
+         "failures": [...]}
+    """
+    outdir = os.path.abspath(os.path.expanduser(outdir))
+    records, skipped = load_files(paths, gst_rate)
+    result = {"files_read": len(records), "orders": 0, "skipped": skipped,
+              "outdir": outdir, "index": "", "groups": [], "failures": []}
+    if not records:
+        return result
+
+    groups = group_by_outlet(records)
+    multi = len(groups) > 1
+    os.makedirs(outdir, exist_ok=True)
+    index_rows = []
+
+    for key, group_records in groups.items():
+        first = group_records[0]
+        info = {
+            "key": str(key),
+            "label": "{} ({})".format(first["restaurant"] or "Restaurant", first["rest_id"] or key),
+            "restaurant": first["restaurant"] or "",
+            "rest_id": str(first["rest_id"] or ""),
+            "gstin": first["gstin"] or "",
+            "files": [os.path.basename(r["path"]) for r in group_records],
+            "period": "", "span": "", "orders": 0, "billed": 0.0, "reportable": 0.0,
+            "net_payout": 0.0, "rate_pct": "", "place_of_supply": "", "channels": [],
+            "path": "", "outputs": [], "error": "",
+        }
+        try:
+            rollups = [period_rollup(rec) for rec in group_records]
+            totals = totals_of(rollups)
+            rate = gst_rate or gst_rate_from_data(group_records)
+            facts = policy_facts(group_records, rollups, totals, gst_rate=rate)
+            target = os.path.join(outdir, safe_slug(group_folder_name(first, key))) if multi else outdir
+            os.makedirs(target, exist_ok=True)
+
+            p1 = build_consolidated(group_records, rollups, totals,
+                                    os.path.join(target, "Swiggy_Consolidated_Report.xlsx"), facts)
+            p2 = build_gst_working(group_records, rollups, totals,
+                                   os.path.join(target, "Swiggy_GST_Return_Working.xlsx"), facts)
+            p3 = ""
+            if write_csv:
+                p3 = export_order_csv(group_records, os.path.join(target, "Swiggy_Order_Level_All_Periods.csv"))
+
+            info.update({
+                "period": facts["period_label"], "span": facts["span"],
+                "orders": int(totals["orders_total"]), "billed": totals["ol_taxable"],
+                "reportable": totals["ol_reportable"], "net_payout": totals["net_payout"],
+                "rate_pct": facts["gst_rate_pct"], "place_of_supply": place_of_supply(first["gstin"]),
+                "channels": facts["channels"], "path": target,
+                "outputs": [p for p in (p1, p2, p3) if p],
+            })
+            index_rows.append((info["label"], len(group_records), totals, target))
+        except Exception as exc:  # noqa: BLE001 - keep processing the other outlets
+            info["error"] = str(exc)
+            info["label"] = info["label"] or "Restaurant"
+            result["failures"].append({"label": info["label"], "error": str(exc)})
+
+        result["groups"].append(info)
+        result["orders"] += int(info["orders"] or 0)
+        if on_group:
+            on_group(info)
+
+    if multi and index_rows:
+        index_path = os.path.join(outdir, "index.txt")
+        with open(index_path, "w", encoding="utf-8") as fh:
+            fh.write("Swiggy annexure reports generated {}\n\n".format(PREPARED_ON))
+            for label, n, totals, target in index_rows:
+                fh.write("{} - {} file(s), {} orders, net payout Rs {:,.2f}\n    {}\n".format(
+                    label, n, int(totals["orders_total"]), totals["net_payout"], target))
+        result["index"] = index_path
+
+    return result
+
+
 def build_arguments(argv=None):
     parser = argparse.ArgumentParser(
         description="Build the consolidated Swiggy payout report and the GST return working "
@@ -3362,11 +3618,20 @@ def build_arguments(argv=None):
     parser.add_argument("--gst-rate", type=float, default=None,
                         help="GST rate in per cent, e.g. 5 or 18 (default: auto-detect)")
     parser.add_argument("--no-csv", action="store_true", help="skip the order-level CSV export")
+    parser.add_argument("--ui", action="store_true",
+                        help="open the browser file-selection menu instead of the terminal one")
+    parser.add_argument("--port", type=int, default=0,
+                        help="port for --ui (default: 8000, or $PORT)")
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = build_arguments(argv)
+
+    if args.ui:
+        import report_app
+        return report_app.run(port=args.port or int(os.environ.get("PORT", "8000")))
+
     folder = os.path.abspath(os.path.expanduser(args.folder))
     outdir = os.path.abspath(os.path.expanduser(args.outdir))
     gst_rate = (args.gst_rate / 100.0) if args.gst_rate else None
@@ -3404,87 +3669,54 @@ def main(argv=None):
         return 1
 
     # ---- read ------------------------------------------------------------
-    records, skipped = load_files(paths, gst_rate)
-    for path, why in skipped:
-        print("  skipped {} - {}".format(display_path(path, 60), why))
-    if not records:
-        print("\nNo readable Swiggy payout annexures in the selection.")
-        return 1
-
     if args.list:
+        records, skipped = load_files(paths, gst_rate)
+        for path, why in skipped:
+            print("  skipped {} - {}".format(display_path(path, 60), why))
         rows = describe_files(paths)
         _panel("Files selected")
         print_file_table(rows)
         return 0
 
-    # ---- group by restaurant / GSTIN -------------------------------------
-    groups = group_by_outlet(records)
-    multi = len(groups) > 1
-    os.makedirs(outdir, exist_ok=True)
-
-    total_orders = 0
-    header = ["Swiggy annexure reports", "Files read: {}   |   restaurants: {}   |   output: {}".format(
-        len(records), len(groups), outdir)]
+    header = ["Swiggy annexure reports",
+              "Files selected: {}   |   output: {}".format(len(paths), outdir)]
     _panel("Generating reports", header)
 
-    index_rows = []
-    failures = []
-    for key, group_records in groups.items():
-        try:
-            rollups = [period_rollup(rec) for rec in group_records]
-            totals = totals_of(rollups)
-            detected = gst_rate_from_data(group_records)
-            rate = gst_rate or detected
-            facts = policy_facts(group_records, rollups, totals, gst_rate=rate)
-            first = group_records[0]
-            label = "{} ({})".format(first["restaurant"] or "Restaurant", first["rest_id"] or key)
-            target = os.path.join(outdir, safe_slug(group_folder_name(first, key))) if multi else outdir
-            os.makedirs(target, exist_ok=True)
-
-            p1 = build_consolidated(group_records, rollups, totals,
-                                    os.path.join(target, "Swiggy_Consolidated_Report.xlsx"), facts)
-            p2 = build_gst_working(group_records, rollups, totals,
-                                   os.path.join(target, "Swiggy_GST_Return_Working.xlsx"), facts)
-            p3 = ""
-            if not args.no_csv:
-                p3 = export_order_csv(group_records, os.path.join(target, "Swiggy_Order_Level_All_Periods.csv"))
-
-        except Exception as exc:  # noqa: BLE001 - keep processing the other restaurants
-            print("  FAILED {}: {}".format(label, exc))
-            failures.append((label, str(exc)))
-            continue
-
-        total_orders += int(totals["orders_total"])
-        index_rows.append((label, len(group_records), totals, target))
+    def show_group(info):
+        if info["error"]:
+            print("  FAILED {}: {}".format(info["label"], info["error"]))
+            return
         print()
-        print("  {}".format(label))
-        print("    files      : {}".format(", ".join(_short(r["file"], 30) for r in group_records)))
-        print("    period     : {}  ({} payout cycle(s))".format(facts["span"], len(group_records)))
+        print("  {}".format(info["label"]))
+        print("    files      : {}".format(", ".join(_short(f, 30) for f in info["files"])))
+        print("    period     : {}  ({} payout cycle(s))".format(info["span"], len(info["files"])))
         print("    GSTIN      : {}   rate {}  place of supply {}".format(
-            first["gstin"] or "?", facts["gst_rate_pct"], place_of_supply(first["gstin"])))
+            info["gstin"] or "?", info["rate_pct"], info["place_of_supply"]))
         print("    orders     : {}   billed Rs {:,.2f}   reportable Rs {:,.2f}".format(
-            int(totals["orders_total"]), totals["ol_taxable"], totals["ol_reportable"]))
-        print("    net payout : Rs {:,.2f}".format(totals["net_payout"]))
-        print("    written to : {}".format(target))
-        print("      {}".format(os.path.basename(p1)))
-        print("      {}".format(os.path.basename(p2)))
-        if p3:
-            print("      {}".format(os.path.basename(p3)))
+            info["orders"], info["billed"], info["reportable"]))
+        print("    net payout : Rs {:,.2f}".format(info["net_payout"]))
+        print("    written to : {}".format(info["path"]))
+        for out in info["outputs"]:
+            print("      {}".format(os.path.basename(out)))
 
-    if multi:
-        # a small index so the user can see what was produced where
-        index_path = os.path.join(outdir, "index.txt")
-        with open(index_path, "w", encoding="utf-8") as fh:
-            fh.write("Swiggy annexure reports generated {}\n\n".format(PREPARED_ON))
-            for label, n, totals, target in index_rows:
-                fh.write("{} - {} file(s), {} orders, net payout Rs {:,.2f}\n    {}\n".format(
-                    label, n, int(totals["orders_total"]), totals["net_payout"], target))
-        print("\n  Summary written to {}".format(index_path))
+    result = generate_reports(paths, outdir, gst_rate=gst_rate,
+                              write_csv=not args.no_csv, on_group=show_group)
 
-    _panel("Done", ["{} order(s) across {} restaurant(s) processed.".format(total_orders, len(groups)),
-                    "Reports written to {}".format(outdir)] +
-                   (["{} restaurant(s) failed - see the messages above".format(len(failures))] if failures else []))
-    return 1 if failures and not index_rows else 0
+    for path, why in result["skipped"]:
+        print("  skipped {} - {}".format(display_path(path, 60), why))
+    if not result["files_read"]:
+        print("\nNo readable Swiggy payout annexures in the selection.")
+        return 1
+
+    if result["index"]:
+        print("\n  Summary written to {}".format(result["index"]))
+
+    _panel("Done", ["{} order(s) across {} restaurant(s) processed.".format(
+                        result["orders"], len(result["groups"])),
+                    "Reports written to {}".format(result["outdir"])] +
+                   (["{} restaurant(s) failed - see the messages above".format(len(result["failures"]))]
+                    if result["failures"] else []))
+    return 1 if result["failures"] and not result["orders"] else 0
 
 
 if __name__ == "__main__":

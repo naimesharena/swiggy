@@ -20,6 +20,10 @@ One folder per outlet, with a small `index.txt` listing what was produced where:
 | `Cheesecake_Mills_833170/…` | The same three files for the Adajan outlet (78 orders) |
 | `index.txt` | Which outlet is in which folder, with order counts and net payouts |
 
+You do not have to use the command line to choose the files: `build_reports.py --ui` opens a browser page
+that lists the annexures grouped by outlet and builds the reports from the ones you tick — see
+[Re-running](#re-running). Files dropped on that page are kept in `incoming/`.
+
 ### 1. Consolidation report — sheets
 
 - **Cover** — scope, source files, basis of preparation
@@ -27,7 +31,7 @@ One folder per outlet, with a small `index.txt` listing what was produced where:
 - **Payout Breakup** — Swiggy's full payout-breakup structure (lines A→G with all sub-lines) side by side for every cycle
 - **Delivered vs Cancelled** — how each cycle's net payout splits between delivered orders, cancelled orders and ads
 - **Order Level (All Periods)** — every order in one filterable table, tagged with its payout cycle (cancelled rows in amber), with a `GST-reportable value` column
-- **Cancelled Orders** — the 80% compensation policy worked order by order, plus restaurant cancellations and cancellations made after pickup, and their effect on the month's GST
+- **Cancelled Orders** — the compensation policy in full (100% / 80% / 40% / nil) with the orders each rule caught, every compensated order worked at its own rate, plus restaurant cancellations and cancellations made after pickup, and their effect on the month's GST
 - **Channel Split** — only when the annexures carry more than one platform (Swiggy / Toing): orders, sales and tax by channel
 - **Ads & Adjustments** — growth investments / adjustments deducted at restaurant level
 - **Discounts**, **Complaints** — campaign and complaint buckets reported by Swiggy
@@ -76,11 +80,33 @@ One folder per outlet, with a small `index.txt` listing what was produced where:
 | TDS u/s 194-O | ₹36.63 |
 | **Net payouts credited by Swiggy** | **₹25,416.90** |
 
-## The 80% cancellation-compensation policy (explains the GST difference)
+## The cancellation-compensation policy (explains the GST difference)
 
-When an order is cancelled before pickup and the restaurant is not at fault, Swiggy compensates the
-restaurant at **80% of the order value** — so the restaurant is taxed on that compensation, not on the
-full value the customer paid. For order `247576408124202` (01–05 Sep cycle):
+The rate is **not always 80%**. Swiggy's policy decides the rate order by order:
+
+| Policy rule | Compensation payable |
+|---|---|
+| Buyer cancels within **1 minute** of placing the order | **Nil** — the order is not paid for |
+| Accepted, prepared **and picked up** by the delivery partner | **100%** of the gross value, after service fee and other deductibles |
+| Accepted but **not picked up**, MFR compliant, **food marked ready** | **80%** of the gross value, after service fee and other deductibles |
+| Accepted but **not picked up**, MFR compliant, **food not marked ready** | **40% of the net value** (order value excluding tax) |
+| Accepted but **not picked up**, **MFR not compliant** in the previous week | **40% of the net value** (order value excluding tax) |
+| Cancelled before the restaurant accepted / confirmed the order | **Nil** — not eligible |
+| Pre-packaged items cancelled before pickup | **Nil** — not eligible (the item can be sold again) |
+
+The restaurant is taxed on the compensation it actually receives, so the same arithmetic works at every rate:
+
+```
+reportable value        = rate × net bill value
+GST discharged u/s 9(5) = 5% × reportable value
+un-compensated balance  = (1 − rate) × net bill value
+deducted from the payout = un-compensated balance + its 5% GST
+```
+
+### Worked example — 80% (food marked ready)
+
+Order `247576408124202`, 01–05 Sep, cancelled by Swiggy 52.25 minutes after ordering, not picked up, MFR
+pressed = Yes:
 
 | Basis | Value | GST @5% | Total |
 |---|---|---|---|
@@ -88,27 +114,39 @@ full value the customer paid. For order `247576408124202` (01–05 Sep cycle):
 | **Compensation side** — 80% | ₹472.00 | ₹23.60 | ₹495.60 credited |
 | **Un-compensated side** — 20% | ₹118.00 | ₹5.90 | **₹123.90 deducted** |
 
-Every rupee closes, three ways:
+Every rupee closes, three ways: value ₹472.00 + ₹118.00 = ₹590.00; cash ₹495.60 + ₹123.90 = ₹619.50;
+GST ₹23.60 discharged + ₹5.90 not payable = ₹29.50 collected.
 
-- **Value:** ₹472.00 + ₹118.00 = ₹590.00 = net bill value
-- **Cash:** ₹495.60 + ₹123.90 = ₹619.50 = what the customer paid
-- **GST:** ₹23.60 discharged u/s 9(5) + ₹5.90 not payable = ₹29.50 = GST collected
+### Worked example — 40% (food not marked ready)
 
-The ₹123.90 appears in the annexure as *"Customer Cancellations"* / *"Complaint & Cancellation Charges
-[18+19]"* — it is the **GST-inclusive** un-compensated 20% (₹118.00 + 5% = ₹123.90). Each annexure column
-then ties to the policy:
+Order `253342321136817`, cancelled by the customer 4.62 minutes after ordering, not picked up, MFR pressed =
+**No** — so the 40% rule applies instead of the 80% one:
 
-| Annexure column | Value | Derivation |
-|---|---|---|
-| GST Deduction (u/s 9(5)) | ₹23.60 | 5% × ₹472.00 (the compensation value) |
-| Commission charged on | ₹495.60 | 80% × ₹619.50 |
-| Customer Cancellations / Complaint & Cancellation [18+19] | ₹123.90 | ₹118.00 × 1.05 |
-| TDS u/s 194-O | ₹0.47 | 0.1% × ₹472.00 |
+| Basis | Value | GST @5% | Total |
+|---|---|---|---|
+| Net bill value of the order | ₹2,180.00 | ₹109.00 | ₹2,289.00 paid by the customer |
+| **Compensation side** — 40% | ₹872.00 | ₹43.60 | ₹915.60 credited |
+| **Un-compensated side** — 60% | ₹1,308.00 | ₹65.40 | **₹1,373.40 deducted** |
 
-Applied to the whole month: ₹46,236.33 billed − ₹118.00 (the un-compensated 20%) = **₹46,118.33** × 5% =
-**₹2,305.92**, which is exactly the GST Swiggy discharged. The ₹6.02 difference between the GST billed to
-customers and the GST discharged is therefore fully explained — **₹5.90 policy + ₹0.12 paise rounding** — and
-nothing needs to be recovered from Swiggy.
+This is exactly what the annexure shows: *Customer Cancellations* / *Complaint & Cancellation Charges
+[18+19]* = **₹1,373.40**, *GST Deduction* = **₹43.60**, and *Net Payout* = **₹872.00**. Applying the 80% rule
+here would have deducted ₹436.00 instead of ₹1,308.00 and overstated the GST-reportable value by ₹872.00.
+
+### How the tool decides, and what it checks
+
+- The rate is read off each order's `Cancelled By?`, `Pick Up Status`, `MFR Pressed?`, `MFR Accurate?` and
+  `Cancellation time` (stored in minutes), so one annexure can mix 80% and 40% orders.
+- `MFR Accurate?` is the only MFR-compliance signal in the annexure, so it stands in for "MFR compliant in
+  the previous week". Rules 6 and 7 (cancelled before acceptance, pre-packaged items) cannot be detected —
+  the annexure carries no acceptance timestamp and no pre-packaged flag — and are disclosed as caveats.
+- All three annexure columns are tied back order by order: the compensation + the un-compensated balance =
+  the net bill value; the GST-inclusive deduction = line C; and GST discharged = 5% × the compensation.
+- The **Cancelled Orders** sheet lists the policy in full with the number of orders each rule caught in the
+  selection, then shows every compensated order with its rate, cancellation time and the clause applied.
+
+Applied to the whole Vesu month: ₹46,236.33 billed − ₹118.00 (the un-compensated 20% of its one 80% order)
+= **₹46,118.33** × 5% = **₹2,305.92**, exactly the GST Swiggy discharged. The ₹6.02 difference between the GST
+billed to customers and the GST discharged is fully explained — **₹5.90 policy + ₹0.12 paise rounding**.
 
 Orders cancelled **by the restaurant** are the opposite case: no compensation and no supply, so no GST arises
 on the food at all — only the cancellation charge, which is quoted *exclusive* of GST with 18% added on top
@@ -116,19 +154,20 @@ on the food at all — only the cancellation charge, which is quoted *exclusive*
 
 A third case appears in the Adajan data: an order cancelled **after it had been picked up** (cancelled by
 Swiggy, but the food was already on its way). The supply stands, so the **full** order value is taxable and the
-5% GST is discharged on it — the 80% pre-pickup compensation does not apply, and no cancellation deduction is
-made. The three cases are separated on the **Cancelled Orders** sheet of the consolidated report:
+5% GST is discharged on it — under the policy that is the 100% rate, and no cancellation deduction is made.
+The cases are separated on the **Cancelled Orders** sheet of the consolidated report:
 
-| Case | Compensation | GST-reportable value | Where |
+| Case | Policy rate | GST-reportable value | Where |
 |---|---|---|---|
-| Cancelled before pickup, not by the restaurant | 80% of the order value | 80% of the billed value | section A |
+| Cancelled before pickup, not by the restaurant | 80% / 40% / nil | rate × billed value | section A |
 | Cancelled by the restaurant | none | nil on the food (charge + 18% GST only) | section B |
-| Cancelled after pickup | none — the order was delivered | the full billed value | section B2 |
+| Cancelled after pickup | 100% | the full billed value | section B2 |
 
-Both workbooks and the CSV carry this logic: a `GST-reportable value` column (80% for a compensated
-cancellation, full value otherwise), a dedicated **Cancelled Orders** sheet in the consolidation report
-(section A compensated orders, section B restaurant-cancelled orders, section C annexure-column mapping,
-section D month effect), and a compensation-adjusted Section 9(5) reconciliation in the GST working.
+Both workbooks and the CSV carry this logic: a `GST-reportable value` column (rate × billed value for a
+pre-pickup cancellation, full value otherwise), a dedicated **Cancelled Orders** sheet in the consolidation
+report (policy table, section A compensated orders, section B restaurant-cancelled orders, section B2
+after-pickup orders, section C annexure-column mapping, section D month effect), and a compensation-adjusted
+Section 9(5) reconciliation in the GST working.
 
 ## Things worth acting on
 
@@ -147,11 +186,40 @@ section D month effect), and a compensation-adjusted Section 9(5) reconciliation
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install openpyxl
-.venv/bin/python build_reports.py            # interactive file-selection menu
-.venv/bin/python build_reports.py --all      # every annexure in this folder
+.venv/bin/python build_reports.py --ui       # browser file picker (recommended)
+.venv/bin/python build_reports.py --all      # every annexure in this folder, no menu
+.venv/bin/python build_reports.py            # the old terminal menu, still available
 ```
 
-Run it with no arguments and it shows what it found and asks which files to use:
+### Browser file picker
+
+`build_reports.py --ui` (or `python report_app.py`) starts a small local page — no internet, no extra
+packages, nothing leaves the machine:
+
+- every annexure is listed **grouped by outlet**, with its payout period, order count and net payout;
+- tick one file, a few, or **Select all**, and press **Generate reports**;
+- new files can be **dragged onto the page** (they are copied into `incoming/`) instead of being put in the
+  project folder by hand;
+- the GST rate and output folder are chosen on the page, and each finished workbook is offered as a download;
+- duplicates are badged *"duplicate of file N — read once"* and are never counted twice.
+
+```
+.venv/bin/python build_reports.py --ui           # http://localhost:8000
+PORT=8080 .venv/bin/python report_app.py         # a different port
+```
+
+It binds to `0.0.0.0` so it also works behind a forwarded port or in a container.
+
+The policy rules themselves are covered by `tests/test_policy.py` (plain Python, no test framework needed):
+
+```bash
+.venv/bin/python tests/test_policy.py
+# policy checks passed: 80% / 40% / nil / 100% all tie to the annexure
+```
+
+### Terminal menu
+
+Run the tool with no arguments and it shows what it found and asks which files to use:
 
 ```
   #   File                                            Restaurant (ID)             Payout period           Orders   Payout (Rs)
@@ -185,6 +253,8 @@ Any file that is not a Swiggy annexure (a previous report, a template) is shown 
 | `--outdir DIR` / `-o` | where to write the reports (default: `reports/`) |
 | `--gst-rate N` | force the GST rate instead of auto-detecting it |
 | `--no-csv` | skip the order-level CSV |
+| `--ui` | open the browser file picker instead of the terminal menu |
+| `--port N` | port for `--ui` (default 8000, or `$PORT`) |
 
 Examples:
 

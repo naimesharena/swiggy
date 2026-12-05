@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swiggy annexure reports</title>
+<style>
+  :root{
+    --orange:#fc5200; --orange-dark:#d84600; --ink:#171717; --muted:#6b7280;
+    --line:#e6e7eb; --bg:#f6f7f9; --card:#ffffff; --green:#0f7b3f; --green-bg:#e8f5ee;
+    --blue:#1f4e8c; --blue-bg:#eaf1fb; --amber:#8a5300; --amber-bg:#fff3d6;
+    --radius:14px; --shadow:0 1px 2px rgba(16,24,40,.05),0 8px 24px rgba(16,24,40,.06);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,"Helvetica Neue",Arial,sans-serif;
+    background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 22px 80px}
+
+  header.top{display:flex;align-items:flex-start;gap:16px;justify-content:space-between;flex-wrap:wrap;margin-bottom:22px}
+  .brand{display:flex;align-items:center;gap:12px}
+  .mark{width:44px;height:44px;border-radius:12px;background:var(--orange);display:grid;place-items:center;
+        color:#fff;font-weight:800;font-size:20px;box-shadow:0 6px 16px rgba(252,82,0,.28)}
+  h1{font-size:22px;margin:0;letter-spacing:-.02em}
+  .sub{color:var(--muted);font-size:13.5px;margin-top:3px}
+  .rootpath{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:var(--muted);
+            background:#eef0f4;padding:4px 8px;border-radius:7px}
+
+  .drop{border:2px dashed #cfd4dc;border-radius:var(--radius);padding:18px 20px;background:#fff;
+        display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;
+        transition:.15s border-color,.15s background}
+  .drop.hot{border-color:var(--orange);background:#fff7f2}
+  .drop .t{font-weight:600;font-size:14px}
+  .drop .s{color:var(--muted);font-size:12.5px;margin-top:2px}
+
+  .grid{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;margin-top:22px;align-items:start}
+  @media (max-width:900px){ .grid{grid-template-columns:1fr} }
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+
+  .toolbar{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .toolbar .count{font-size:13px;color:var(--muted);margin-left:auto}
+  .btn{border:1px solid var(--line);background:#fff;border-radius:9px;padding:8px 13px;font-size:13px;
+       font-weight:600;cursor:pointer;color:var(--ink)}
+  .btn:hover{background:#f3f4f6}
+  .btn.ghost{border-color:transparent;color:var(--muted)}
+  .btn.ghost:hover{color:var(--ink);background:#f3f4f6}
+  .btn.primary{background:var(--orange);border-color:var(--orange);color:#fff}
+  .btn.primary:hover{background:var(--orange-dark);border-color:var(--orange-dark)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+
+  .groups{padding:6px 0 4px}
+  .grp{padding:12px 18px 6px}
+  .grp-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+  .grp-head h3{margin:0;font-size:14.5px;letter-spacing:-.01em}
+  .grp-head .id{font-size:11.5px;color:var(--muted);font-family:ui-monospace,Menlo,monospace}
+  .grp-head .gstin{font-size:11.5px;color:var(--muted)}
+  .grp-head .tot{margin-left:auto;font-size:12px;color:var(--muted)}
+
+  .file{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:12px;align-items:center;
+        padding:10px 12px;border:1px solid var(--line);border-radius:11px;margin-bottom:7px;background:#fff;
+        cursor:pointer;transition:.12s border-color,.12s box-shadow}
+  .file:hover{border-color:#c9ced6}
+  .file.on{border-color:#ffc3a3;box-shadow:0 0 0 3px #fff1e9}
+  .file.off{opacity:.62;cursor:not-allowed}
+  .file input{width:17px;height:17px;accent-color:var(--orange);cursor:inherit}
+  .fname{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fmeta{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-top:3px}
+  .chip{font-size:11px;padding:2px 7px;border-radius:999px;background:#f1f2f5;color:#4b5563;white-space:nowrap}
+  .chip.dupe{background:var(--amber-bg);color:var(--amber)}
+  .chip.bad{background:#fdecea;color:#9f1b12}
+  .amt{font-variant-numeric:tabular-nums;font-size:13px;font-weight:600;text-align:right}
+  .amt small{display:block;font-weight:500;color:var(--muted);font-size:11px;margin-top:2px}
+
+  aside .card{padding:18px}
+  aside h2{font-size:13px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin:0 0 14px}
+  label.field{display:block;margin-bottom:14px}
+  label.field span{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}
+  select,input[type=text]{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;
+        font-size:13.5px;background:#fff;color:var(--ink);font-family:inherit}
+  select:focus,input:focus{outline:none;border-color:var(--orange);box-shadow:0 0 0 3px #fff1e9}
+  .check{display:flex;gap:9px;align-items:center;font-size:13px;color:#374151;margin:4px 0 16px}
+  .check input{width:16px;height:16px;accent-color:var(--orange)}
+  .hint{font-size:11.5px;color:var(--muted);line-height:1.45;margin-top:-6px;margin-bottom:14px}
+  .gen{width:100%;padding:11px;font-size:14px}
+  .stat{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);margin-top:12px}
+  .stat b{color:var(--ink);font-variant-numeric:tabular-nums}
+  hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0}
+
+  .banner{display:none;margin-top:18px;padding:12px 14px;border-radius:11px;font-size:13px;line-height:1.5}
+  .banner.show{display:block}
+  .banner.err{background:#fdecea;color:#8c1d13;border:1px solid #f6c7c2}
+  .banner.ok{background:var(--green-bg);color:var(--green);border:1px solid #bfe3ce}
+
+  section.results{margin-top:26px;display:none}
+  section.results.show{display:block}
+  .rhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+  .rhead h2{font-size:16px;margin:0}
+  .rhead .where{font-size:12px;color:var(--muted);font-family:ui-monospace,Menlo,monospace}
+  .rcard{padding:18px 20px;margin-bottom:14px}
+  .rtop{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  .rtop h3{margin:0;font-size:15.5px}
+  .rtop .period{font-size:12.5px;color:var(--muted)}
+  .figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+  @media (max-width:700px){ .figs{grid-template-columns:repeat(2,minmax(0,1fr))} }
+  .fig{background:#f8f9fb;border:1px solid var(--line);border-radius:11px;padding:10px 12px}
+  .fig .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+  .fig .v{font-size:17px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+  .dl{display:flex;gap:9px;flex-wrap:wrap}
+  .dl a{display:inline-flex;align-items:center;gap:7px;text-decoration:none;font-size:12.5px;font-weight:600;
+        color:var(--blue);background:var(--blue-bg);border:1px solid #cdddf6;padding:8px 11px;border-radius:9px}
+  .dl a:hover{background:#dfeafb}
+  .rerr{background:#fdecea;color:#8c1d13;border:1px solid #f6c7c2;padding:10px 12px;border-radius:9px;font-size:13px}
+
+  .empty{padding:36px 20px;text-align:center;color:var(--muted);font-size:13.5px}
+  .spin{width:15px;height:15px;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;border-radius:50%;
+        display:inline-block;animation:spin .7s linear infinite;vertical-align:-2px;margin-right:7px}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .foot{margin-top:26px;font-size:11.5px;color:var(--muted);line-height:1.6;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="brand">
+      <div class="mark">₹</div>
+      <div>
+        <h1>Swiggy annexure reports</h1>
+        <div class="sub">Pick the weekly annexures → consolidated report + GST return working</div>
+      </div>
+    </div>
+    <div class="rootpath" id="rootpath">loading…</div>
+  </header>
+
+  <div class="drop" id="drop">
+    <div>
+      <div class="t">Drop new annexures here</div>
+      <div class="s">…or click to choose files. They are copied into <code id="incoming">incoming/</code> and appear in the list below.</div>
+    </div>
+    <button class="btn" type="button" id="pick">Choose files</button>
+    <input type="file" id="fileinput" accept=".xlsx,.xlsm,.xls" multiple hidden>
+  </div>
+
+  <div class="banner" id="banner"></div>
+
+  <div class="grid">
+    <main class="card">
+      <div class="toolbar">
+        <button class="btn" type="button" id="all">Select all</button>
+        <button class="btn ghost" type="button" id="none">Clear</button>
+        <button class="btn ghost" type="button" id="refresh">Refresh list</button>
+        <span class="count" id="count"></span>
+      </div>
+      <div class="groups" id="groups"><div class="empty">Reading the folder…</div></div>
+    </main>
+
+    <aside>
+      <div class="card">
+        <h2>Options</h2>
+        <label class="field">
+          <span>GST rate</span>
+          <select id="rate">
+            <option value="auto">Detect from the annexures</option>
+            <option value="5">5% — restaurant service</option>
+            <option value="18">18% — other supplies</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Output folder</span>
+          <input type="text" id="outdir" value="reports" spellcheck="false">
+        </label>
+        <div class="hint">One folder per outlet, named with the restaurant id, plus an <code>index.txt</code>.</div>
+        <div class="check"><input type="checkbox" id="csv" checked><label for="csv">Also write the order-level CSV</label></div>
+        <button class="btn primary gen" type="button" id="generate">Generate reports</button>
+        <div class="stat"><span>Files selected</span><b id="s-files">0</b></div>
+        <div class="stat"><span>Orders in selection</span><b id="s-orders">0</b></div>
+        <div class="stat"><span>Net payout in selection</span><b id="s-payout">₹0.00</b></div>
+        <hr class="sep">
+        <div class="hint" style="margin:0">Nothing is uploaded anywhere: the files stay on this machine and the
+          reports are written next to them.</div>
+      </div>
+    </aside>
+  </div>
+
+  <section class="results" id="results">
+    <div class="rhead">
+      <h2>Reports written</h2>
+      <span class="where" id="where"></span>
+    </div>
+    <div id="rcards"></div>
+  </section>
+
+  <div class="foot">
+    Policy applied: 100% once picked up · 80% when the food was marked ready · 40% when it was not · nil within 1 minute<br>
+    A data-preparation aid built from Swiggy's annexures — confirm the filing view with your CA.
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  var state = { files: [], selected: new Set(), busy: false };
+
+  var $ = function(id){ return document.getElementById(id); };
+  var groupsEl = $('groups'), banner = $('banner');
+
+  function money(n){
+    if (n === null || n === undefined || n === '' || isNaN(n)) return '';
+    return '₹' + Number(n).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+  }
+  function esc(s){
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  }
+  function showBanner(kind, msg){
+    banner.className = 'banner show ' + kind;
+    banner.innerHTML = msg;
+  }
+  function hideBanner(){ banner.className = 'banner'; }
+
+  function groupKey(f){
+    return (f.restaurant || 'Unknown outlet') + '||' + (f.rest_id || f.gstin || '');
+  }
+
+  /* ---------------- load + render ---------------- */
+  function load(){
+    $('rootpath').textContent = 'scanning…';
+    hideBanner();
+    fetch('api/files', {cache:'no-store'})
+      .then(function(r){ return r.json(); })
+      .then(function(data){
+        if (!data.ok) throw new Error(data.error || 'Could not read the folder.');
+        state.files = data.files || [];
+        $('rootpath').textContent = data.root;
+        $('incoming').textContent = data.incoming + '/';
+        pruneSelection();
+        render();
+      })
+      .catch(function(err){
+        groupsEl.innerHTML = '<div class="empty">Could not read the annexures.</div>';
+        showBanner('err', esc(err.message));
+      });
+  }
+
+  function pruneSelection(){
+    var valid = {};
+    state.files.forEach(function(f){ if (f.ok) valid[f.index] = true; });
+    state.selected.forEach(function(i){ if (!valid[i]) state.selected.delete(i); });
+  }
+
+  function render(){
+    var usable = state.files.filter(function(f){ return f.ok; });
+    if (!usable.length){
+      groupsEl.innerHTML = '<div class="empty">No annexures yet — drop the weekly files above, then refresh.</div>';
+      updateStats();
+      return;
+    }
+
+    var order = [], byKey = {};
+    usable.forEach(function(f){
+      var k = groupKey(f);
+      if (!byKey[k]){ byKey[k] = {name: f.restaurant || 'Outlet', id: f.rest_id, gstin: f.gstin, files: []}; order.push(k); }
+      byKey[k].files.push(f);
+    });
+    order.sort(function(a,b){ return (byKey[a].name + byKey[a].id).localeCompare(byKey[b].name + byKey[b].id); });
+
+    var html = '';
+    order.forEach(function(k){
+      var g = byKey[k];
+      var totalOrders = 0, totalPayout = 0;
+      g.files.forEach(function(f){
+        if (f.dup_of) return;
+        totalOrders += Number(f.orders) || 0;
+        totalPayout += Number(f.payout) || 0;
+      });
+      html += '<div class="grp"><div class="grp-head"><h3>' + esc(g.name) + '</h3>' +
+              (g.id ? '<span class="id">ID ' + esc(g.id) + '</span>' : '') +
+              (g.gstin ? '<span class="gstin">' + esc(g.gstin) + '</span>' : '') +
+              '<span class="tot">' + totalOrders + ' orders · ' + money(totalPayout) + '</span></div>';
+
+      g.files.forEach(function(f){
+        var checked = state.selected.has(f.index);
+        var cls = 'file' + (checked ? ' on' : '') + (f.ok ? '' : ' off');
+        html += '<label class="' + cls + '">' +
+                '<input type="checkbox" data-i="' + f.index + '"' + (checked ? ' checked' : '') +
+                (f.ok ? '' : ' disabled') + '>' +
+                '<div><div class="fname" title="' + esc(f.path) + '">' + esc(f.name) + '</div>' +
+                '<div class="fmeta">' +
+                  (f.period ? '<span class="chip">' + esc(f.period) + '</span>' : '') +
+                  (f.orders !== '' ? '<span class="chip">' + esc(f.orders) + ' orders</span>' : '') +
+                  (f.folder && f.folder !== '.' ? '<span class="chip">' + esc(f.folder) + '</span>' : '') +
+                  (f.dup_of ? '<span class="chip dupe">duplicate of file ' + esc(f.dup_of) + ' — read once</span>' : '') +
+                  (!f.ok ? '<span class="chip bad">' + esc(f.why || 'not readable') + '</span>' : '') +
+                  (f.legacy ? '<span class="chip">.xls — open in Excel and save as .xlsx</span>' : '') +
+                '</div></div>' +
+                '<div class="amt">' + money(f.payout) + (f.payout !== '' ? '<small>net payout</small>' : '') + '</div>' +
+                '</label>';
+      });
+      html += '</div>';
+    });
+
+    groupsEl.innerHTML = html;
+    groupsEl.querySelectorAll('input[type=checkbox]').forEach(function(box){
+      box.addEventListener('change', function(){
+        var i = Number(box.dataset.i);
+        if (box.checked) state.selected.add(i); else state.selected.delete(i);
+        render(); // keeps the group totals and the highlight in step
+      });
+    });
+    updateStats();
+  }
+
+  function updateStats(){
+    var files = 0, orders = 0, payout = 0;
+    state.selected.forEach(function(i){
+      var f = state.files[i];
+      if (!f || !f.ok) return;
+      files += 1;
+      if (!f.dup_of){ orders += Number(f.orders) || 0; payout += Number(f.payout) || 0; }
+    });
+    $('count').textContent = files + ' of ' + state.files.filter(function(f){return f.ok;}).length + ' annexures selected';
+    $('s-files').textContent = files;
+    $('s-orders').textContent = orders;
+    $('s-payout').textContent = money(payout);
+    $('generate').disabled = state.busy || files === 0;
+  }
+
+  /* ---------------- actions ---------------- */
+  $('all').addEventListener('click', function(){
+    state.files.forEach(function(f){
+      // a duplicate is harmless (it is read once) but there is no reason to tick it
+      if (!f.ok || f.dup_of) return;
+      state.selected.add(f.index);
+    });
+    render();
+  });
+  $('none').addEventListener('click', function(){ state.selected.clear(); render(); });
+  $('refresh').addEventListener('click', load);
+
+  $('generate').addEventListener('click', function(){
+    if (state.busy || !state.selected.size) return;
+    state.busy = true;
+    this.disabled = true;
+    this.innerHTML = '<span class="spin"></span>Building…';
+    hideBanner();
+
+    var payload = {
+      files: Array.from(state.selected),
+      gst_rate: $('rate').value,
+      outdir: $('outdir').value,
+      csv: $('csv').checked
+    };
+
+    fetch('api/generate', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    })
+    .then(function(r){ return r.json().then(function(j){ return {status:r.status, body:j}; }); })
+    .then(function(res){
+      if (!res.body.ok) throw new Error(res.body.error || 'The reports could not be built.');
+      renderResults(res.body);
+      var skipped = (res.body.skipped || []).length;
+      showBanner('ok', 'Built ' + res.body.groups.length + ' outlet report(s) from ' +
+        res.body.files_read + ' annexure(s) — ' + res.body.orders + ' orders.' +
+        (skipped ? ' ' + skipped + ' file(s) were skipped; see below.' : ''));
+    })
+    .catch(function(err){
+      showBanner('err', esc(err.message));
+    })
+    .then(function(){
+      state.busy = false;
+      $('generate').disabled = !state.selected.size;
+      $('generate').textContent = 'Generate reports';
+      updateStats();
+    });
+  });
+
+  function renderResults(data){
+    var box = $('rcards');
+    $('where').textContent = data.outdir;
+    var html = '';
+
+    data.groups.forEach(function(g){
+      if (g.error){
+        html += '<div class="card rcard"><div class="rtop"><h3>' + esc(g.label) + '</h3></div>' +
+                '<div class="rerr">' + esc(g.error) + '</div></div>';
+        return;
+      }
+      html += '<div class="card rcard"><div class="rtop"><h3>' + esc(g.label) + '</h3>' +
+              (g.span ? '<span class="period">' + esc(g.span) + '</span>' : '') +
+              (g.gstin ? '<span class="period">GSTIN ' + esc(g.gstin) + '</span>' : '') +
+              '</div>';
+      html += '<div class="figs">' +
+        '<div class="fig"><div class="k">Orders</div><div class="v">' + esc(g.orders) + '</div></div>' +
+        '<div class="fig"><div class="k">Billed</div><div class="v">' + money(g.billed) + '</div></div>' +
+        '<div class="fig"><div class="k">GST reportable</div><div class="v">' + money(g.reportable) + '</div></div>' +
+        '<div class="fig"><div class="k">Net payout</div><div class="v">' + money(g.net_payout) + '</div></div>' +
+        '</div>';
+      html += '<div class="dl">';
+      (g.downloads || []).forEach(function(d){
+        var kind = d.name.indexOf('GST') >= 0 ? 'GST working' :
+                   d.name.indexOf('Consolidated') >= 0 ? 'Consolidated report' : 'Order CSV';
+        html += '<a href="download/' + d.token + '">↓ ' + kind + '</a>';
+      });
+      html += '</div></div>';
+    });
+
+    (data.failures || []).forEach(function(f){
+      html += '<div class="card rcard"><div class="rtop"><h3>' + esc(f.label) + '</h3></div>' +
+              '<div class="rerr">' + esc(f.error) + '</div></div>';
+    });
+    (data.skipped || []).forEach(function(s){
+      html += '<div class="card rcard"><div class="rtop"><h3>' + esc(s.file) + '</h3></div>' +
+              '<div class="rerr">Skipped: ' + esc(s.why) + '</div></div>';
+    });
+
+    box.innerHTML = html;
+    var sec = $('results');
+    sec.classList.add('show');
+    sec.scrollIntoView({behavior:'smooth', block:'start'});
+  }
+
+  /* ---------------- uploads ---------------- */
+  var input = $('fileinput');
+  $('pick').addEventListener('click', function(){ input.click(); });
+  input.addEventListener('change', function(){
+    upload(Array.from(input.files));
+    input.value = '';
+  });
+
+  var drop = $('drop');
+  ['dragenter','dragover'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.add('hot'); });
+  });
+  ['dragleave','drop'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.remove('hot'); });
+  });
+  drop.addEventListener('drop', function(e){
+    upload(Array.from(e.dataTransfer.files || []));
+  });
+  drop.addEventListener('click', function(e){
+    if (e.target.tagName !== 'BUTTON') input.click();
+  });
+
+  function upload(files){
+    if (!files.length) return;
+    var chain = Promise.resolve();
+    var added = [];
+    files.forEach(function(file){
+      chain = chain.then(function(){
+        return fetch('api/upload', {
+          method:'POST',
+          headers:{'X-Filename': encodeURIComponent(file.name), 'Content-Type':'application/octet-stream'},
+          body: file
+        }).then(function(r){ return r.json().then(function(j){ return {status:r.status, body:j}; }); })
+          .then(function(res){
+            if (!res.body.ok) throw new Error(file.name + ': ' + (res.body.error || 'upload failed'));
+            added.push(res.body.index);
+          });
+      });
+    });
+    showBanner('ok', 'Uploading ' + files.length + ' file(s)…');
+    chain.then(function(){
+      showBanner('ok', files.length + ' file(s) added to ' + $('incoming').textContent + '.');
+      return fetch('api/files', {cache:'no-store'});
+    }).then(function(r){ return r.json(); }).then(function(data){
+      state.files = data.files || [];
+      // auto-select the files just uploaded
+      var names = {};
+      added.forEach(function(i){
+        var f = state.files[i];
+        if (f) names[f.name] = true;
+      });
+      state.files.forEach(function(f){ if (f.ok && f.name in names) state.selected.add(f.index); });
+      render();
+    }).catch(function(err){
+      showBanner('err', esc(err.message));
+      load();
+    });
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

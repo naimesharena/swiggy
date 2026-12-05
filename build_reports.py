@@ -23,17 +23,17 @@ for you on first run.
 
 Usage
 -----
-  double-click this file, or:  python swiggy_reports.py
+  double-click this file, or:  python build_reports.py
         Opens the desktop window: browse folders on the left, pick annexures on
         the right, then Generate.  No terminal needed.
 
-  python swiggy_reports.py --all                            # every annexure in this folder
-  python swiggy_reports.py --list                           # just show what would be read
-  python swiggy_reports.py a.xlsx b.xlsx                    # specific files
-  python swiggy_reports.py "D:/annexures/*.xlsx"            # a glob
-  python swiggy_reports.py --dir "D:/annexures" --all       # a folder
-  python swiggy_reports.py --all --outdir out --gst-rate 5
-  python swiggy_reports.py --term                           # the old terminal menu
+  python build_reports.py --all                            # every annexure in this folder
+  python build_reports.py --list                           # just show what would be read
+  python build_reports.py a.xlsx b.xlsx                    # specific files
+  python build_reports.py "D:/annexures/*.xlsx"            # a glob
+  python build_reports.py --dir "D:/annexures" --all       # a folder
+  python build_reports.py --all --outdir out --gst-rate 5
+  python build_reports.py --term                           # the old terminal menu
 
 Files for different restaurants / GSTINs can be mixed in one run: the reports are
 grouped, and a separate pair of workbooks is written for each restaurant.

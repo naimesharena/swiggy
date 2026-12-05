@@ -20,9 +20,9 @@ One folder per outlet, with a small `index.txt` listing what was produced where:
 | `Cheesecake_Mills_833170/…` | The same three files for the Adajan outlet (78 orders) |
 | `index.txt` | Which outlet is in which folder, with order counts and net payouts |
 
-You do not have to use the command line to choose the files: **double-click `build_reports.py`** (or run it
-with no arguments) and a desktop window opens, listing the annexures grouped by outlet so you can tick the
-ones you want — see [Re-running](#re-running).
+The whole tool is **one file — `build_reports.py`**. The policy engine, both report builders, the GST working
+and the file chooser all live inside it, so there is nothing else to copy, install or import. Double-click it
+(or run it with no arguments) and the Explorer-style window opens — see [Re-running](#re-running).
 
 ### 1. Consolidation report — sheets
 
@@ -184,18 +184,25 @@ Section 9(5) reconciliation in the GST working.
 
 ## Re-running
 
+`build_reports.py` is the **only** file you need. It uses nothing but the Python standard library plus
+`openpyxl` (for the Excel files). If `openpyxl` is missing, the tool says so in a dialog and offers to install
+it for you — say **Yes** and it restarts itself.
+
 ```bash
-python3 -m venv .venv && .venv/bin/pip install openpyxl
-.venv/bin/python build_reports.py            # desktop file picker (or just double-click the file)
-.venv/bin/python build_reports.py --all      # every annexure in this folder, no menu
-.venv/bin/python build_reports.py --term     # the terminal menu
-.venv/bin/python build_reports.py --ui       # optional: the same menu in a browser
+python build_reports.py                      # the window (or simply double-click the file)
+python build_reports.py --all                # every annexure in this folder, no menu
+python build_reports.py --term               # the terminal menu
+python build_reports.py --list               # just show what would be read
 ```
+
+Windows: double-clicking a `.py` file uses whichever Python is registered for it, which is fine — the window
+opens on top of a console that prints any error message instead of vanishing. If your Python is a Microsoft
+Store install and the file does nothing, run `python build_reports.py` from a Command Prompt instead.
 
 ### Desktop file picker (Explorer-style)
 
-Double-click **`build_reports.py`** (or **`run_reports.pyw`**, which opens without a console window on
-Windows). A normal window appears with a folder tree and a file list, like Windows Explorer:
+Double-click **`build_reports.py`**. A normal window appears with a folder tree and a file list, like
+Windows Explorer:
 
 ```
 ┌ Swiggy payout reports ───────────────────────────────────────────────────────────────────┐
@@ -232,8 +239,8 @@ Windows). A normal window appears with a folder tree and a file list, like Windo
   at the bottom shows what was written and **Open output folder** takes you there.
 
 Tkinter ships with the standard Python installers on Windows and macOS. On Linux it is often a separate
-package (`sudo apt install python3-tk`); without it the tool falls back to the terminal menu, and `--ui`
-still serves the browser version.
+package (`sudo apt install python3-tk`). Without it the window cannot open: the tool says so in the console
+and, if you are in a terminal, shows the menu there instead — or use `--term` / `--all` directly.
 
 The policy rules and the picker are covered by two plain-Python tests (no test framework needed):
 
@@ -246,7 +253,8 @@ The policy rules and the picker are covered by two plain-Python tests (no test f
 
 ### Terminal menu
 
-Run the tool with no arguments and it shows what it found and asks which files to use:
+`python build_reports.py --term` shows what it found and asks which files to use (this is also what runs if
+the machine has no Tkinter, e.g. a bare Linux server):
 
 ```
   #   File                                            Restaurant (ID)             Payout period           Orders   Payout (Rs)
@@ -281,8 +289,6 @@ Any file that is not a Swiggy annexure (a previous report, a template) is shown 
 | `--gst-rate N` | force the GST rate instead of auto-detecting it |
 | `--no-csv` | skip the order-level CSV |
 | `--term` | use the terminal menu instead of the desktop window |
-| `--ui` | open the browser menu instead of the desktop window |
-| `--port N` | port for `--ui` (default 8000, or `$PORT`) |
 
 Examples:
 

@@ -18,8 +18,7 @@ import fake_tk  # noqa: E402
 
 tk, ttk, filedialog, messagebox, fontmod = fake_tk.install()
 
-import build_reports as core  # noqa: E402
-import report_gui  # noqa: E402
+import build_reports as core  # noqa: E402  (the single-file tool)
 
 
 def make_folder():
@@ -61,7 +60,7 @@ def fake_describe(paths):
 
 def build_app(folder):
     root = tk.Tk()
-    app = report_gui.App(
+    app = core.App(
         root, folder, os.path.join(ROOT, "reports"), None, ttk, tk, filedialog, messagebox,
         bold=fontmod.Font(weight="bold"), small=fontmod.Font(size=9),
         title_font=fontmod.Font(size=14, weight="bold"))
@@ -88,7 +87,7 @@ def test_explorer_lists_folders_and_excel_files():
         assert "sub" in rows, rows                      # folder shown
         assert "a.xlsx" in rows and "b.xlsx" in rows
         assert "notes.txt" not in rows                  # filtered out
-        assert app.files.item(rows["sub"])["values"][0].startswith(report_gui.FOLDER_ICON)
+        assert app.files.item(rows["sub"])["values"][0].startswith(core.FOLDER_ICON)
 
         # the project folder is in the folder tree as a shortcut
         labels = [app.folders.item(iid)["text"] for iid in app.folders.get_children("")]
@@ -99,8 +98,8 @@ def test_explorer_lists_folders_and_excel_files():
 
 def test_adding_files_and_duplicates():
     folder = make_folder()
-    original = report_gui.describe
-    report_gui.describe = fake_describe
+    original = core.describe
+    core.describe = fake_describe
     try:
         app = build_app(folder)
         app.start()
@@ -137,14 +136,14 @@ def test_adding_files_and_duplicates():
         app.clear_selected()
         assert not app.added and app.count_var.get() == "Nothing selected"
     finally:
-        report_gui.describe = original
+        core.describe = original
         shutil.rmtree(folder, ignore_errors=True)
 
 
 def test_navigate_into_subfolder():
     folder = make_folder()
-    original = report_gui.describe
-    report_gui.describe = fake_describe
+    original = core.describe
+    core.describe = fake_describe
     try:
         app = build_app(folder)
         app.start()
@@ -166,15 +165,15 @@ def test_navigate_into_subfolder():
         app.navigate(os.path.join(folder, "nope"))
         assert app.folder == folder                     # unchanged for a bad path
     finally:
-        report_gui.describe = original
+        core.describe = original
         shutil.rmtree(folder, ignore_errors=True)
 
 
 def test_generate_passes_the_selected_files():
     folder = make_folder()
-    original_describe = report_gui.describe
+    original_describe = core.describe
     original_generate = core.generate_reports
-    report_gui.describe = fake_describe
+    core.describe = fake_describe
     calls = {}
 
     def fake_generate(paths, outdir, gst_rate=None, write_csv=True, on_group=None):
@@ -212,19 +211,19 @@ def test_generate_passes_the_selected_files():
         assert "44 orders" in app.log.content
         assert app.status_var.get().startswith("Done")
     finally:
-        report_gui.describe = original_describe
+        core.describe = original_describe
         core.generate_reports = original_generate
         shutil.rmtree(folder, ignore_errors=True)
 
 
 def test_helpers():
-    assert report_gui.quick_meta("invoice_Annexure_544662_09092026_1788952060819.xlsx") == \
+    assert core.quick_meta("invoice_Annexure_544662_09092026_1788952060819.xlsx") == \
         ("544662", "09 Sep 2026")
-    assert report_gui.quick_meta("random.xlsx") == ("", "")
-    assert report_gui.human_size(2048) == "2.0 KB"
-    assert report_gui.money(1234.5) == "\u20b91,234.50"
-    assert report_gui.selectable({"ok": True}) is True
-    assert report_gui.selectable({"ok": True, "dup_of": 1}) is False
+    assert core.quick_meta("random.xlsx") == ("", "")
+    assert core.human_size(2048) == "2.0 KB"
+    assert core.money(1234.5) == "\u20b91,234.50"
+    assert core.selectable({"ok": True}) is True
+    assert core.selectable({"ok": True, "dup_of": 1}) is False
 
 
 def main():

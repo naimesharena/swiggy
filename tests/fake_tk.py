@@ -1,6 +1,6 @@
 """A tiny stand-in for tkinter so the window logic can be tested headlessly.
 
-It implements exactly the API report_gui uses; a wrong widget/method name
+It implements exactly the API build_reports.py (App) uses; a wrong widget/method name
 raises AttributeError just like the real thing.  It is only used by the
 tests, never by the report builder itself.
 """
